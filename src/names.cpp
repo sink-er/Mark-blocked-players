@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 MBPId contributors
 //
 // 房内被屏蔽玩家红名：三处名字控件涂红 / 恢复。
@@ -60,6 +60,9 @@ auto write_text_block_color(UObject* text_block, float r, float g, float b, floa
     if (!value) return false;
 
     float* color = reinterpret_cast<float*>(value);
+    // 已经是目标颜色就不重复触发 SetColorAndOpacity，避免稳态下每拍刷新 Slate。
+    if (color[0] == r && color[1] == g && color[2] == b && color[3] == a) return true;
+
     color[0] = r; color[1] = g; color[2] = b; color[3] = a;
 
     // 游戏可能已经用 SetColorAndOpacity 设过静态 Slate 颜色，单纯改 UPROPERTY
@@ -88,19 +91,10 @@ auto write_text_block_color(UObject* text_block, float r, float g, float b, floa
 }
 
 // 返回是否命中；out_ps_id / out_lookup_id / out_text 供 names.txt 诊断。
-auto apply_name_color(UObject* widget, const TCHAR* text_prop, bool test_all,
+auto apply_name_color(UObject* widget, UObject* text_block, bool test_all,
                       std::string& out_ps_id, std::string& out_lookup_id, std::string& out_text) -> bool
 {
-    widget = as_live_object(widget);
-    if (!widget) return false;
-
-    UObject* text_block = get_object_prop(widget, text_prop);
-    if (!text_block) return false;
-
-    // FindAllOf 会把 pending kill 的控件也返回；此时 Text 的 FTextHistory 可能已析构，
-    // 再调 ToString() 就会落到 _purecall（2026-11-20 02:35 崩溃）。
-    text_block = as_live_object(text_block);
-    if (!text_block) return false;
+    // 调用方已通过 get_object_prop（内部走弱引用校验）拿到 live 的 text_block。
 
     out_text = trim_ascii(get_widget_text(text_block, STR("Text")));
 
@@ -111,27 +105,24 @@ auto apply_name_color(UObject* widget, const TCHAR* text_prop, bool test_all,
 
     const std::string id = !out_ps_id.empty() ? out_ps_id : out_lookup_id;
     const bool blocked = test_all || is_blocked(id);
+    const auto original_it = g_name_original_colors.find(text_block);
     if (blocked)
     {
-        if (g_name_original_colors.find(text_block) == g_name_original_colors.end())
+        if (original_it == g_name_original_colors.end())
         {
             std::array<float, 4> original{};
             if (read_text_block_color(text_block, original))
             {
-                g_name_original_colors[text_block] = original;
+                g_name_original_colors.emplace(text_block, original);
             }
         }
         write_text_block_color(text_block, 1.0f, 0.15f, 0.15f, 1.0f);
     }
-    else
+    else if (original_it != g_name_original_colors.end())
     {
-        auto it = g_name_original_colors.find(text_block);
-        if (it != g_name_original_colors.end())
-        {
-            const auto original = it->second;
-            g_name_original_colors.erase(it);
-            write_text_block_color(text_block, original[0], original[1], original[2], original[3]);
-        }
+        const auto original = original_it->second;
+        g_name_original_colors.erase(original_it);
+        write_text_block_color(text_block, original[0], original[1], original[2], original[3]);
     }
 
     return blocked;
@@ -156,13 +147,14 @@ auto update_blocked_name_colors() -> void
         {
             widget = as_live_object(widget);
             if (!widget) continue;
+            // get_object_prop 内部会做弱引用校验，这里直接复用 text_block，避免二次反射。
             UObject* text_block = get_object_prop(widget, target.text_prop);
             if (!text_block) continue;
 
             std::string ps_id;
             std::string lookup_id;
             std::string text;
-            const bool blocked = apply_name_color(widget, target.text_prop, test_all, ps_id, lookup_id, text);
+            const bool blocked = apply_name_color(widget, text_block, test_all, ps_id, lookup_id, text);
             ++labels;
             if (blocked) ++blocked_names;
 

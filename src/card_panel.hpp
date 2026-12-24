@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 MBPId contributors
 //
 // ESC/Tab 玩家列表「主页」按钮 —— 事件驱动实现（现行）。

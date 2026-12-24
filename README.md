@@ -95,7 +95,7 @@ RE-UE4SS 使用 CMake `FetchContent` 拉取部分第三方依赖，首次配置�
 | `src/names` | 房内被屏蔽玩家红名（三处名字控件）→ `data/names.txt` |
 | `src/server_list` | 服务器列表 `[已屏蔽玩家]` 标签 → `data/rows.txt` |
 | `src/card_panel` | ESC 玩家列表「主页」按钮（事件驱动，现行实现） |
-| `src/profile_legacy` | 同一按钮的旧轮询实现，**不参与调度**，保留供对照/回滚 |
+| `src/profile_legacy` | 按钮/URL 公共工具（`create_profile_button` / `set_profile_button_text` / `launch_url`，由 `card_panel` 复用） |
 
 把本仓库和 `RE-UE4SS` 放在同一级目录即可。也可以在配置时通过 `UE4SS_SOURCE_DIR` 指向任意位置的 RE-UE4SS。
 
@@ -188,8 +188,8 @@ add_subdirectory("MBPId")
 | ----------- | ------------ | --------------------------------------------- |
 | `action`    | `overlay`    | `overlay` / `browser` / `both`                |
 | `placement` | `bottomleft` | `bottomleft` / `infobox` / `ranks` / `canvas` |
-| `offset_x`  | `20`         | 设计单位，正数向右                                     |
-| `offset_y`  | `5`          | 设计单位，正数向下                                     |
+| `offset_x`  | `0`          | 相对内置原点的设计单位偏移，正数向右；默认 0 即原点位置               |
+| `offset_y`  | `0`          | 相对内置原点的设计单位偏移，正数向下；默认 0 即原点位置               |
 | `font`      | `12`         | 按钮字号                                          |
 | `width`     | `50`         | 最小宽度；`0` 表示按文字自适应                             |
 | `height`    | `20`         | 按钮高度                                          |
@@ -311,14 +311,14 @@ better-server-list-filters 是一个**重新编译过的蓝图 mod**（`.pak`）
 
 ## 许可证
 
-本项目以 **GNU General Public License v2.0 or later** 发布，见 [`LICENSE`](LICENSE)。
+本项目以 **GNU General Public License v3.0**（GPL-3.0-only）发布，见 [`LICENSE`](LICENSE)。
 
 - 本仓库只包含原创 mod 代码、文档和示例配置。
 - [RE-UE4SS](https://github.com/UE4SS-RE/RE-UE4SS) 使用 MIT 许可证，与本项目兼容；本仓库不包含 RE-UE4SS 源码或二进制。
 - 不包含 Unreal Engine 代码/头文件、Deep Rock Galactic 资源或 `steam_api64.dll`。
 - Steamworks 接口由游戏/Steam 客户端在运行时提供，本项目不重新分发 Valve 的 SDK。
 
-GPL-2.0 与 UE4SS 的 MIT 许可证兼容；发布编译后的 DLL 时，请同时提供本仓库源码或明确的源码获取方式。
+GPL-3.0 与 UE4SS 的 MIT 许可证兼容；发布编译后的 DLL 时，请同时提供本仓库源码或明确的源码获取方式。
 
 ---
 
@@ -326,5 +326,3 @@ GPL-2.0 与 UE4SS 的 MIT 许可证兼容；发布编译后的 DLL 时，请同�
 
 - [UE4SS / RE-UE4SS](https://github.com/UE4SS-RE/RE-UE4SS) — C++ modding API 与 hook 基础设施
 - Deep Rock Galactic 社区 — UI 控件路径、资产结构与测试反馈
-- 所有参与测试和翻译的玩家
-

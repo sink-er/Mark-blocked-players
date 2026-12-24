@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 MBPId contributors
 //
 // Steam 屏蔽名单：实时枚举 + ignored.txt 兜底。

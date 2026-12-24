@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-License-Identifier: GPL-3.0-only
 cmake_minimum_required(VERSION 3.22)
 
 # Allow this repository to be configured either standalone or as a subdirectory

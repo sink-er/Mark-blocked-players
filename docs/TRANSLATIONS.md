@@ -38,7 +38,7 @@ languages fall back to English.
 
 ## Adding or correcting a translation
 
-1. Add a branch in `ui_strings()` in `src/dllmain.cpp`.
+1. Add a branch in `ui_strings()` in `src/ui_strings.cpp`.
 2. Add the row to this table.
 3. Use escaped wide-string literals (`L"\uXXXX"`) for non-ASCII characters,
    matching the existing style. This keeps the source independent of the

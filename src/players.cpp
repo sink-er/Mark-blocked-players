@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 MBPId contributors
 //
 // 玩家档案：PlayerState 导出 + 玩家名反查 SteamID64。
@@ -73,14 +73,43 @@ auto dump_players() -> void
         g_player_name_to_id.swap(name_map);
     }
 
-    const std::wstring tmp = data_file(L"players.tmp");
     const std::wstring final_path = data_file(L"players.txt");
+    static std::string last_written;
+    static bool have_written = false;
+    std::error_code exists_ec;
+    if (have_written && out == last_written && std::filesystem::exists(final_path, exists_ec))
+    {
+        log(STR("[MBPId] PlayerStates={} uniqueWithId={}\n"), states.size(), with_id);
+        return;
+    }
+
+    const std::wstring tmp = data_file(L"players.tmp");
+    bool write_ok = false;
     {
         std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
-        if (f.is_open()) { f.write(out.c_str(), static_cast<std::streamsize>(out.size())); f.close(); }
+        if (f.is_open())
+        {
+            f.write(out.c_str(), static_cast<std::streamsize>(out.size()));
+            f.close();
+            write_ok = f.good();
+        }
     }
-    _wremove(final_path.c_str());
-    _wrename(tmp.c_str(), final_path.c_str());
+    if (write_ok)
+    {
+        // 原子替换，避免先删旧文件后改名失败造成诊断文件丢失。
+        write_ok = MoveFileExW(tmp.c_str(), final_path.c_str(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+    }
+    if (write_ok)
+    {
+        last_written = out;
+        have_written = true;
+    }
+    else
+    {
+        std::error_code remove_ec;
+        std::filesystem::remove(tmp, remove_ec);
+    }
 
     log(STR("[MBPId] PlayerStates={} uniqueWithId={}\n"), states.size(), with_id);
 }
@@ -113,20 +142,6 @@ auto get_widget_own_player_state(UObject* widget) -> UObject*
 
     UObject** value = prop->ContainerPtrToValuePtr<UObject*>(widget);
     return value ? as_live_object(*value) : nullptr;
-}
-
-auto get_entry_player_name(UObject* entry) -> std::string
-{
-    if (!entry) return {};
-    const TCHAR* names[] = { STR("DATA_playerName"), STR("PlayerName"), STR("TXT_PlayerName") };
-    for (auto* name : names)
-    {
-        UObject* text_block = get_object_prop(entry, name);
-        if (!text_block) continue;
-        const std::string text = trim_ascii(get_widget_text(text_block, STR("Text")));
-        if (!text.empty()) return text;
-    }
-    return {};
 }
 
 } // namespace mbpid

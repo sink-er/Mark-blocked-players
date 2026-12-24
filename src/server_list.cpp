@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 MBPId contributors
 //
 // 服务器列表标记：房主 SteamID 解析 + 只在命中时插入自有红色标签。
@@ -84,18 +84,10 @@ auto get_host_id(UObject* row) -> std::string
 }
 
 // ---------- 自有标签（MBP_Tag）管理 ----------
-// 父容器里是否已经有我们的标签（名字可能被自动加后缀，用前缀判断）
-auto has_our_tag(UObject* parent) -> bool
+auto is_our_tag(UObject* child) -> bool
 {
-    const int32 count = call_get_children_count(parent);
-    for (int32 i = 0; i < count; ++i)
-    {
-        UObject* child = call_get_child_at(parent, i);
-        if (!child) continue;
-        StringType n = child->GetName();
-        if (n.find(STR("MBP_Tag")) == 0) return true;
-    }
-    return false;
+    if (!child) return false;
+    return child->GetName().find(STR("MBP_Tag")) == 0;
 }
 
 auto count_our_tags(UObject* parent) -> int32
@@ -105,10 +97,20 @@ auto count_our_tags(UObject* parent) -> int32
     for (int32 i = 0; i < count; ++i)
     {
         UObject* child = call_get_child_at(parent, i);
-        if (!child) continue;
-        if (child->GetName().find(STR("MBP_Tag")) == 0) ++n;
+        if (is_our_tag(child)) ++n;
     }
     return n;
+}
+
+auto find_our_tag(UObject* parent) -> UObject*
+{
+    const int32 count = call_get_children_count(parent);
+    for (int32 i = 0; i < count; ++i)
+    {
+        UObject* child = call_get_child_at(parent, i);
+        if (is_our_tag(child)) return child;
+    }
+    return nullptr;
 }
 
 // 移除容器里所有我们创建的标签（阶段清理，避免刷新后堆积）
@@ -118,9 +120,7 @@ auto remove_all_our_tags(UObject* parent) -> int32
     for (int32 i = call_get_children_count(parent) - 1; i >= 0; --i)
     {
         UObject* child = call_get_child_at(parent, i);
-        if (!child) continue;
-        StringType n = child->GetName();
-        if (n.find(STR("MBP_Tag")) == 0)
+        if (is_our_tag(child))
         {
             if (call_remove_child(parent, child)) ++removed;
         }
@@ -153,21 +153,6 @@ auto tag_row(UObject* row, const std::string* known_host_id = nullptr) -> bool
     UObject* region_widget = get_object_prop(row, STR("TXT_Region"));
     if (!region_widget) return false;
 
-    // 旧版调试钩子曾把 " [TEST]" 直接拼进 TXT_Region 的 Text；若还有残留，先去掉，
-    // 避免黄色 [TEST] 在旧控件上复现。只处理结尾，绝不改动地区标识本身。
-    {
-        std::string region_text = get_widget_text(region_widget, STR("Text"));
-        const std::string marker = " [TEST]";
-        if (region_text.size() >= marker.size() &&
-            region_text.compare(region_text.size() - marker.size(), marker.size(), marker) == 0)
-        {
-            std::string cleaned = region_text.substr(0, region_text.size() - marker.size());
-            StringType w{cleaned.begin(), cleaned.end()};
-            set_widget_text(region_widget, STR("Text"), w.c_str());
-            log(STR("[MBPId] cleaned legacy [TEST] from TXT_Region\n"));
-        }
-    }
-
     UObject* parent = call_get_parent(region_widget);
     if (!parent) return false;
 
@@ -180,32 +165,56 @@ auto tag_row(UObject* row, const std::string* known_host_id = nullptr) -> bool
     }
 
     const int32 tags_before = count_our_tags(parent);
-    remove_all_our_tags(parent);
-
-    UClass* tb_class = UObjectGlobals::StaticFindObject<UClass*>(nullptr, nullptr, STR("/Script/UMG.TextBlock"));
-    if (!tb_class) return false;
-
-    UObject* tag = UObjectGlobals::NewObject<UObject>(parent, tb_class, FName(STR("MBP_Tag"), FNAME_Add));
-    if (!tag) return false;
-
-    set_widget_text(tag, STR("Text"), ui_strings().blocked_tag.c_str());
-    copy_property_from(tag, region_widget, STR("Font"));
-    copy_property_from(tag, region_widget, STR("ColorAndOpacity"));
-    force_red(tag);
-
-    if (!call_add_child(parent, tag)) return false;
-    if (tags_before == 0)
+    UObject* tag = find_our_tag(parent);
+    const bool created = tags_before != 1 || !tag;
+    if (created)
     {
-        StringType host_w{host_id.begin(), host_id.end()};
-        log(STR("[MBPId] HIT host={} -> tagged row\n"), host_w);
+        // 没有标签，或异常残留了多个标签：清空后重建一个。
+        if (tags_before > 0) remove_all_our_tags(parent);
+
+        UClass* tb_class = UObjectGlobals::StaticFindObject<UClass*>(nullptr, nullptr, STR("/Script/UMG.TextBlock"));
+        if (!tb_class) return false;
+
+        tag = UObjectGlobals::NewObject<UObject>(parent, tb_class, FName(STR("MBP_Tag"), FNAME_Add));
+        if (!tag) return false;
+
+        set_widget_text(tag, STR("Text"), ui_strings().blocked_tag.c_str());
+        copy_property_from(tag, region_widget, STR("Font"));
+        copy_property_from(tag, region_widget, STR("ColorAndOpacity"));
+        force_red(tag);
+
+        if (!call_add_child(parent, tag)) return false;
+        if (tags_before == 0)
+        {
+            StringType host_w{host_id.begin(), host_id.end()};
+            log(STR("[MBPId] HIT host={} -> tagged row\n"), host_w);
+        }
     }
 
-    // 插到 region 之后：把它后面的子控件挪走再挪回（InsertChildAt 不是蓝图函数）
+    // 标签紧跟在 region 之后；已就位时不碰容器，只有新建/错位才调整子控件顺序。
     int32 region_index = -1;
-    const int32 count = call_get_children_count(parent);
-    for (int32 i = 0; i < count; ++i)
+    int32 tag_index = -1;
+    int32 count = call_get_children_count(parent);
+    const auto locate = [&]() {
+        region_index = -1;
+        tag_index = -1;
+        for (int32 i = 0; i < count; ++i)
+        {
+            UObject* child = call_get_child_at(parent, i);
+            if (child == region_widget) region_index = i;
+            else if (child == tag) tag_index = i;
+        }
+    };
+    locate();
+    if (region_index >= 0 && tag_index == region_index + 1) return true;
+
+    if (tag_index != count - 1)
     {
-        if (call_get_child_at(parent, i) == region_widget) { region_index = i; break; }
+        if (!call_remove_child(parent, tag)) return false;
+        if (!call_add_child(parent, tag)) return false;
+        count = call_get_children_count(parent);
+        locate();
+        if (tag_index != count - 1) return false;
     }
     if (region_index < 0 || count > 10) return true;   // 条件不满足就接受末尾位置
 
@@ -213,7 +222,7 @@ auto tag_row(UObject* row, const std::string* known_host_id = nullptr) -> bool
     for (int32 i = count - 1; i > region_index; --i)
     {
         UObject* child = call_get_child_at(parent, i);
-        if (!child || child == tag) continue;
+        if (!child || child == tag || child == region_widget) continue;
         tail.push_back(child);
     }
     for (auto* c : tail) call_remove_child(parent, c);
@@ -331,11 +340,16 @@ auto scan_rows() -> void
         if (tag_row(row, &host_id)) ++tagged;
     }
 
-    std::ofstream out(data_file(L"rows.txt"), std::ios::binary | std::ios::trunc);
-    if (out.is_open())
+    static std::string last_log;
+    if (log_text != last_log)
     {
-        out.write(log_text.c_str(), static_cast<std::streamsize>(log_text.size()));
-        out.close();
+        std::ofstream out(data_file(L"rows.txt"), std::ios::binary | std::ios::trunc);
+        if (out.is_open())
+        {
+            out.write(log_text.c_str(), static_cast<std::streamsize>(log_text.size()));
+            out.close();
+            if (out.good()) last_log = log_text;
+        }
     }
 
     log(STR("[MBPId] rows={} hostIds={} blockedRows={} hooked={} blockedTotal={}\n"),

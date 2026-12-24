@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 MBPId contributors
 //
 // MBPId：Deep Rock Galactic 本地 UI 增强 mod（UE4SS C++）。
@@ -11,7 +11,7 @@
 //   names           房内被屏蔽玩家红名（三处名字控件）
 //   server_list     服务器列表 [已屏蔽玩家] 标签
 //   card_panel      ESC 玩家列表「主页」按钮（事件驱动，现行）
-//   profile_legacy  同一按钮的旧轮询实现（不参与调度，提供按钮/URL 小工具）
+//   profile_legacy  按钮/URL 公共工具（旧轮询实现已清理，工具仍被 card_panel 复用）
 //
 // 线程模型：UE4SS 的 on_update() 跑在它自己的事件循环线程，不是游戏线程。
 // 所有 UObject/UMG 操作都只在 EngineTick post 回调（游戏线程）里做。

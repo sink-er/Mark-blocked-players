@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 MBPId contributors
 //
 // MBPId 公共基础：路径、字符串、日志、UObject 安全访问、UMG 反射小工具。
@@ -66,9 +66,6 @@ auto game_config_directory() -> std::filesystem::path;
 // ---------- 字符串 ----------
 auto wstr_to_utf8(const StringType& w) -> std::string;
 auto fstring_to_utf8(const FString& str) -> std::string;
-// UTF-8 -> UE 宽字符串。必须走真正的转换，绝不能 StringType{utf8.begin(), utf8.end()}
-// —— 那样会把每个 UTF-8 字节单独当成一个 wchar，中文直接变乱码。
-auto utf8_to_wstr(const std::string& utf8) -> StringType;
 auto trim_ascii(std::string s) -> std::string;
 auto lower_ascii(std::string s) -> std::string;
 // 17 位纯数字（SteamID64）
@@ -92,13 +89,9 @@ auto slot_padding_left(UObject* slot) -> float;
 auto call_get_parent(UObject* widget) -> UObject*;
 auto call_get_children_count(UObject* panel) -> int32;
 auto call_get_child_at(UObject* panel, int32 index) -> UObject*;
-auto call_insert_child_at(UObject* panel, int32 index, UObject* child) -> bool;
 auto call_add_child(UObject* panel, UObject* child) -> bool;
 auto call_remove_child(UObject* panel, UObject* child) -> bool;
 auto is_panel_class(UObject* obj) -> bool;
-auto is_child_of(UObject* parent, UObject* child) -> bool;
-// 只读 Visibility 属性；识别不了 ScrollBox 的滚动裁剪（见 README「踩坑」）
-auto is_widget_visible(UObject* widget) -> bool;
 auto set_widget_visibility(UObject* widget, uint8 visibility) -> bool;
 auto find_widget_in_tree(UObject* widget, const TCHAR* target, int depth = 0) -> UObject*;
 // 该控件是否挂在服务器列表行下面（卡片逻辑要跳过这些，交给 server_list 处理）

@@ -15,10 +15,10 @@ action=overlay
 #   canvas     = directly below the name row
 placement=bottomleft
 #
-# Position fine-tuning in Slate design units (resolution/DPI independent).
-# Positive offset_x moves right, positive offset_y moves down.
-offset_x=20
-offset_y=5
+# Position relative to the built-in origin in Slate design units (resolution/DPI independent).
+# 0,0 is the default position; positive offset_x moves right, positive offset_y moves down.
+offset_x=0
+offset_y=0
 #
 # Appearance. The defaults match the game's own Respawn/Mute/Profile buttons:
 # FontSize=12, Width(minimum)=50, Height=20.

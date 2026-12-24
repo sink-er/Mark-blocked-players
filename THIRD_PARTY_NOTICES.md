@@ -9,7 +9,7 @@ configuration. It does **not** vendor or redistribute any of the following:
 - License: MIT
 - Usage: build-time headers, link-time `UE4SS` target, and runtime
   `UE4SS.dll` that the user installs separately.
-- MIT is compatible with this project's GPL-2.0-or-later licensing. No UE4SS
+- MIT is compatible with this project's GPL-3.0-only licensing. No UE4SS
   source or binary is included in this repository.
 
 ```text

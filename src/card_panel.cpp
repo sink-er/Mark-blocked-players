@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 MBPId contributors
 //
 // ESC 玩家列表「主页」按钮：事件驱动实现（hook 入队 → 游戏线程落地）。
@@ -48,12 +48,17 @@ bool g_card_warned_path = false;
 bool g_card_warned_list_path = false;
 int g_cards_created = 0;
 
+// 原点 = 之前 offset_x=20 / offset_y=5 时按钮所在的实际位置。
+// 新的 offset_x / offset_y 默认 0，表示该原点；正数仍分别向右 / 向下微调。
+constexpr float kProfileOriginX = 20.0f;
+constexpr float kProfileOriginY = 5.0f;
+
 // 可通过 data/profile_button.txt 热改，不用重新编译
 // 默认值 = 游戏自己按钮（重生/静音/资料）在资产里的取值：FontSize=12、Width(minimum)=50、Height=20
 std::string g_card_placement = "bottomleft"; // bottomleft | infobox | ranks | canvas
 std::string g_card_action = "overlay";       // overlay | browser | both
-float g_card_offset_x = 20.0f;               // 计算定位后再微调（设计单位，正数=向右）
-float g_card_offset_y = 20.0f;               // 正数=向下
+float g_card_offset_x = 0.0f;                // 相对原点的微调（设计单位，正数=向右）
+float g_card_offset_y = 0.0f;                // 相对原点微调（正数=向下）
 int g_card_font = 12;
 float g_card_height = 20.0f;
 float g_card_width = 50.0f;
@@ -377,10 +382,11 @@ auto mbp_card_add_to_canvas(UObject* canvas, UObject* button, bool bottom_left) 
     {
         // 初始占位（真正位置由 mbp_card_apply_position 用设计单位算好后覆盖）：
         // 万一定位一直失败，至少落在头像附近而不是卡片最左边。
-        const float placeholder_x = 40.0f + g_card_offset_x;
+        const float placeholder_x = 40.0f + kProfileOriginX + g_card_offset_x;
+        const float placeholder_y = kProfileOriginY + g_card_offset_y;
         const float anchors[4] = { 0.0f, 1.0f, 0.0f, 1.0f };
         const float align[2]   = { 0.5f, 1.0f };
-        const float pos[2]     = { placeholder_x, g_card_offset_y };
+        const float pos[2]     = { placeholder_x, placeholder_y };
         mbp_card_call_floats(slot, STR("/Script/UMG.CanvasPanelSlot:SetAnchors"), STR("InAnchors"), anchors, 4);
         mbp_card_call_floats(slot, STR("/Script/UMG.CanvasPanelSlot:SetAlignment"), STR("InAlignment"), align, 2);
         mbp_card_call_floats(slot, STR("/Script/UMG.CanvasPanelSlot:SetPosition"), STR("InPosition"), pos, 2);
@@ -389,7 +395,7 @@ auto mbp_card_add_to_canvas(UObject* canvas, UObject* button, bool bottom_left) 
     {
         const float anchors[4] = { 0.0f, 0.5f, 0.0f, 0.5f };  // 左侧居中
         const float align[2]   = { 0.0f, 0.5f };
-        const float pos[2]     = { g_card_offset_x, g_card_offset_y };
+        const float pos[2]     = { kProfileOriginX + g_card_offset_x, kProfileOriginY + g_card_offset_y };
         mbp_card_call_floats(slot, STR("/Script/UMG.CanvasPanelSlot:SetAnchors"), STR("InAnchors"), anchors, 4);
         mbp_card_call_floats(slot, STR("/Script/UMG.CanvasPanelSlot:SetAlignment"), STR("InAlignment"), align, 2);
         mbp_card_call_floats(slot, STR("/Script/UMG.CanvasPanelSlot:SetPosition"), STR("InPosition"), pos, 2);
@@ -471,7 +477,8 @@ auto mbp_card_apply_position(UObject* card, UObject* button) -> bool
     const float main_left = main_row ? mbp_card_slot_left(get_object_prop(main_row, STR("Slot"))) : 0.0f;
     const float pad_left = slot_padding_left(get_object_prop(icon, STR("Slot")));
 
-    const float center_x = main_left + pad_left + icon_w * 0.5f + g_card_offset_x;
+    const float center_x = main_left + pad_left + icon_w * 0.5f + kProfileOriginX + g_card_offset_x;
+    const float position_y = kProfileOriginY + g_card_offset_y;
     if (center_x < -4.0f || center_x > 420.0f)
     {
         mbp_card_diag_once("pos: implausible centerX=" + std::to_string(center_x));
@@ -483,7 +490,7 @@ auto mbp_card_apply_position(UObject* card, UObject* button) -> bool
 
     const float anchors[4] = { 0.0f, 1.0f, 0.0f, 1.0f };
     const float align[2]   = { 0.5f, 1.0f };
-    const float pos[2]     = { center_x, g_card_offset_y }; // offset_y 正数 = 向下
+    const float pos[2]     = { center_x, position_y }; // offset_y 正数 = 向下
     mbp_card_call_floats(slot, STR("/Script/UMG.CanvasPanelSlot:SetAnchors"), STR("InAnchors"), anchors, 4);
     mbp_card_call_floats(slot, STR("/Script/UMG.CanvasPanelSlot:SetAlignment"), STR("InAlignment"), align, 2);
     mbp_card_call_floats(slot, STR("/Script/UMG.CanvasPanelSlot:SetPosition"), STR("InPosition"), pos, 2);
@@ -495,7 +502,7 @@ auto mbp_card_apply_position(UObject* card, UObject* button) -> bool
         + " iconW=" + std::to_string(icon_w)
         + " mainLeft=" + std::to_string(main_left)
         + " padLeft=" + std::to_string(pad_left)
-        + " offsetY=" + std::to_string(g_card_offset_y));
+        + " offsetY=" + std::to_string(position_y));
     return true;
 }
 

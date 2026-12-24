@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 MBPId contributors
 //
 // 玩家档案（原有功能）：遍历 PlayerState 导出 UniqueId/名字 → data/players.txt，
@@ -25,7 +25,5 @@ auto get_player_state_steam_id(UObject* player_state) -> std::string;
 // 控件自己保存的 PlayerState（SetPlayerState 写入的那个成员）。
 // 只处理强引用 ObjectProperty，避免把 TWeakObjectPtr 当裸指针读。
 auto get_widget_own_player_state(UObject* widget) -> UObject*;
-// 卡片/条目内的玩家名：依次试 DATA_playerName / PlayerName / TXT_PlayerName。
-auto get_entry_player_name(UObject* entry) -> std::string;
 
 } // namespace mbpid

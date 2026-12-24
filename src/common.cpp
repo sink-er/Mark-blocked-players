@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 MBPId contributors
 //
 // MBPId 公共实现：路径推导、字符串转换、UObject 安全读取、UMG 反射调用。
@@ -58,71 +58,72 @@ auto game_config_directory() -> std::filesystem::path
 auto wstr_to_utf8(const StringType& w) -> std::string
 {
     std::string out;
-    for (auto ch : w)
-    {
-        unsigned int c = static_cast<unsigned int>(static_cast<unsigned short>(ch));
-        if (c < 0x80) out.push_back(static_cast<char>(c));
-        else if (c < 0x800)
+    out.reserve(w.size());
+    const auto push_cp = [&out](unsigned int cp) {
+        if (cp < 0x80)
         {
-            out.push_back(static_cast<char>(0xC0 | (c >> 6)));
-            out.push_back(static_cast<char>(0x80 | (c & 0x3F)));
+            out.push_back(static_cast<char>(cp));
+        }
+        else if (cp < 0x800)
+        {
+            out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
+            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+        }
+        else if (cp < 0x10000)
+        {
+            out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
+            out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
         }
         else
         {
-            out.push_back(static_cast<char>(0xE0 | (c >> 12)));
-            out.push_back(static_cast<char>(0x80 | ((c >> 6) & 0x3F)));
-            out.push_back(static_cast<char>(0x80 | (c & 0x3F)));
+            out.push_back(static_cast<char>(0xF0 | (cp >> 18)));
+            out.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
+            out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
         }
+    };
+
+    constexpr unsigned int kReplacement = 0xFFFD;
+    for (size_t i = 0; i < w.size(); ++i)
+    {
+        unsigned int cp = static_cast<unsigned int>(static_cast<unsigned short>(w[i]));
+        if (cp >= 0xD800 && cp <= 0xDBFF)
+        {
+            if (i + 1 < w.size())
+            {
+                const unsigned int low = static_cast<unsigned int>(static_cast<unsigned short>(w[i + 1]));
+                if (low >= 0xDC00 && low <= 0xDFFF)
+                {
+                    cp = 0x10000 + ((cp - 0xD800) << 10) + (low - 0xDC00);
+                    ++i;
+                }
+                else
+                {
+                    cp = kReplacement;
+                }
+            }
+            else
+            {
+                cp = kReplacement;
+            }
+        }
+        else if (cp >= 0xDC00 && cp <= 0xDFFF)
+        {
+            cp = kReplacement; // 孤立的低代理项
+        }
+        push_cp(cp);
     }
     return out;
 }
 
 auto fstring_to_utf8(const FString& str) -> std::string
 {
-    return wstr_to_utf8(str.GetCharTArray().Num() ? StringType(str.GetCharTArray().GetData(), str.GetCharTArray().Num()) : StringType{});
-}
-
-auto utf8_to_wstr(const std::string& utf8) -> StringType
-{
-    StringType out{};
-    out.reserve(utf8.size());
-    size_t i = 0;
-    const size_t n = utf8.size();
-    while (i < n)
-    {
-        const unsigned char c0 = static_cast<unsigned char>(utf8[i]);
-        unsigned int cp = 0;
-        size_t extra = 0;
-        if (c0 < 0x80) { cp = c0; extra = 0; }
-        else if ((c0 & 0xE0) == 0xC0) { cp = c0 & 0x1F; extra = 1; }
-        else if ((c0 & 0xF0) == 0xE0) { cp = c0 & 0x0F; extra = 2; }
-        else if ((c0 & 0xF8) == 0xF0) { cp = c0 & 0x07; extra = 3; }
-        else { ++i; continue; } // 非法首字节：丢弃
-
-        if (i + extra >= n && extra != 0) break;
-        bool bad = false;
-        for (size_t k = 1; k <= extra; ++k)
-        {
-            const unsigned char ck = static_cast<unsigned char>(utf8[i + k]);
-            if ((ck & 0xC0) != 0x80) { bad = true; break; }
-            cp = (cp << 6) | (ck & 0x3F);
-        }
-        i += extra + 1;
-        if (bad) continue;
-
-        if (cp <= 0xFFFF)
-        {
-            out.push_back(static_cast<TCHAR>(cp));
-        }
-        else
-        {
-            // UTF-16 代理对
-            cp -= 0x10000;
-            out.push_back(static_cast<TCHAR>(0xD800 + (cp >> 10)));
-            out.push_back(static_cast<TCHAR>(0xDC00 + (cp & 0x3FF)));
-        }
-    }
-    return out;
+    // FString 的数组包含结尾 NUL；只转换 Len() 个有效字符，避免诊断文本夹带 NUL。
+    const int32 length = str.Len();
+    const TCHAR* data = str.GetCharArray().GetData();
+    if (length <= 0 || !data) return {};
+    return wstr_to_utf8(StringType(data, static_cast<size_t>(length)));
 }
 
 auto trim_ascii(std::string s) -> std::string
@@ -298,21 +299,6 @@ auto call_get_child_at(UObject* panel, int32 index) -> UObject*
     return *reinterpret_cast<UObject**>(&buf[ret->GetOffset_Internal()]);
 }
 
-auto call_insert_child_at(UObject* panel, int32 index, UObject* child) -> bool
-{
-    static UFunction* fn = find_ufunction(STR("/Script/UMG.PanelWidget:InsertChildAt"));
-    if (!fn || !panel || !child) return false;
-    const int32 size = fn->GetParmsSize();
-    std::vector<uint8_t> buf(size, 0);
-    FProperty* pIndex = fn->FindProperty(FName(STR("Index"), FNAME_Find));
-    FProperty* pContent = fn->FindProperty(FName(STR("Content"), FNAME_Find));
-    if (!pIndex || !pContent) return false;
-    *reinterpret_cast<int32*>(&buf[pIndex->GetOffset_Internal()]) = index;
-    *reinterpret_cast<UObject**>(&buf[pContent->GetOffset_Internal()]) = child;
-    panel->ProcessEvent(fn, buf.data());
-    return true;
-}
-
 auto call_add_child(UObject* panel, UObject* child) -> bool
 {
     static UFunction* fn = find_ufunction(STR("/Script/UMG.PanelWidget:AddChild"));
@@ -344,27 +330,6 @@ auto is_panel_class(UObject* obj) -> bool
     static UClass* panel_class = nullptr;
     if (!panel_class) panel_class = UObjectGlobals::StaticFindObject<UClass*>(nullptr, nullptr, STR("/Script/UMG.PanelWidget"));
     return obj && panel_class && obj->IsA(panel_class);
-}
-
-auto is_child_of(UObject* parent, UObject* child) -> bool
-{
-    if (!parent || !child) return false;
-    const int32 count = call_get_children_count(parent);
-    for (int32 i = 0; i < count; ++i)
-    {
-        if (call_get_child_at(parent, i) == child) return true;
-    }
-    return false;
-}
-
-auto is_widget_visible(UObject* widget) -> bool
-{
-    if (!widget) return false;
-    FProperty* prop = widget->GetPropertyByNameInChain(STR("Visibility"));
-    if (!prop) return true;
-    const uint8* value = reinterpret_cast<const uint8*>(prop->ContainerPtrToValuePtr<void>(widget));
-    if (!value) return true;
-    return *value == 0 || *value >= 3; // Visible / HitTestInvisible / SelfHitTestInvisible
 }
 
 auto set_widget_visibility(UObject* widget, uint8 visibility) -> bool
