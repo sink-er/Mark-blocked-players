@@ -117,6 +117,21 @@ auto wstr_to_utf8(const StringType& w) -> std::string
     return out;
 }
 
+auto utf8_to_wstr(const std::string& s) -> std::wstring
+{
+    if (s.empty()) return {};
+    const int length = static_cast<int>(s.size());
+    int count = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s.data(), length, nullptr, 0);
+    if (count <= 0)
+    {
+        count = MultiByteToWideChar(CP_UTF8, 0, s.data(), length, nullptr, 0);
+    }
+    if (count <= 0) return {};
+    std::wstring out(static_cast<size_t>(count), L'\0');
+    if (MultiByteToWideChar(CP_UTF8, 0, s.data(), length, out.data(), count) <= 0) return {};
+    return out;
+}
+
 auto fstring_to_utf8(const FString& str) -> std::string
 {
     // FString 的数组包含结尾 NUL；只转换 Len() 个有效字符，避免诊断文本夹带 NUL。

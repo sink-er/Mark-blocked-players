@@ -65,6 +65,8 @@ auto game_config_directory() -> std::filesystem::path;
 
 // ---------- 字符串 ----------
 auto wstr_to_utf8(const StringType& w) -> std::string;
+// UTF-8 -> UTF-16，用于把玩家名等 UTF-8 文本写回 FText / 宽字符串。
+auto utf8_to_wstr(const std::string& s) -> std::wstring;
 auto fstring_to_utf8(const FString& str) -> std::string;
 auto trim_ascii(std::string s) -> std::string;
 auto lower_ascii(std::string s) -> std::string;

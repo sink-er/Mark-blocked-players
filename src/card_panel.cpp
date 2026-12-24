@@ -63,6 +63,12 @@ int g_card_font = 12;
 float g_card_height = 20.0f;
 float g_card_width = 50.0f;
 
+// 「上局玩家信息」顶栏按钮专用偏移；与主页按钮的 offset_x / offset_y 互相独立。
+// 0,0 = 当前默认位置（紧邻「解散队伍」左侧）；正数向右 / 向下。
+float g_last_match_offset_x = 0.0f;
+float g_last_match_offset_y = 0.0f;
+constexpr float kLastMatchOffsetLimit = 4096.0f;
+
 // ---------- 诊断 ----------
 auto mbp_card_diag(const std::string& text) -> void
 {
@@ -78,7 +84,7 @@ auto mbp_card_diag_reset() -> void
     g_card_diag_seen.clear();
     std::ofstream out(data_file(L"profile_diag.txt"), std::ios::binary | std::ios::trunc);
     if (!out.is_open()) return;
-    out << "# MBPId v0.1 profile button diag\n";
+    out << "# MBPId v0.2 profile button diag\n";
 }
 
 // 同一类失败只记一条，避免每次 PreConstruct/扫描刷盘
@@ -117,6 +123,8 @@ auto mbp_card_load_config() -> void
         else if (key == "font")      g_card_font = std::atoi(value.c_str());
         else if (key == "height")    g_card_height = static_cast<float>(std::atof(value.c_str()));
         else if (key == "width")     g_card_width = static_cast<float>(std::atof(value.c_str()));
+        else if (key == "last_match_offset_x") g_last_match_offset_x = static_cast<float>(std::atof(value.c_str()));
+        else if (key == "last_match_offset_y") g_last_match_offset_y = static_cast<float>(std::atof(value.c_str()));
     }
 
     if (g_card_placement != "bottomleft" && g_card_placement != "infobox"
@@ -127,6 +135,11 @@ auto mbp_card_load_config() -> void
     if (g_card_font < 6 || g_card_font > 20) g_card_font = 12;
     if (g_card_height < 12.0f || g_card_height > 40.0f) g_card_height = 20.0f;
     if (g_card_width < 0.0f || g_card_width > 240.0f) g_card_width = 50.0f;
+    // 写法同时挡住 NaN / 无穷大；越界或非法值回退到 0（即默认位置）。
+    if (!(g_last_match_offset_x >= -kLastMatchOffsetLimit && g_last_match_offset_x <= kLastMatchOffsetLimit))
+        g_last_match_offset_x = 0.0f;
+    if (!(g_last_match_offset_y >= -kLastMatchOffsetLimit && g_last_match_offset_y <= kLastMatchOffsetLimit))
+        g_last_match_offset_y = 0.0f;
 
     mbp_card_diag("config: placement=" + g_card_placement
         + " action=" + g_card_action
@@ -134,6 +147,8 @@ auto mbp_card_load_config() -> void
         + " font=" + std::to_string(g_card_font)
         + " height=" + std::to_string(g_card_height)
         + " width=" + std::to_string(g_card_width));
+    mbp_card_diag("config: lastMatchOffset=" + std::to_string(g_last_match_offset_x)
+        + "," + std::to_string(g_last_match_offset_y));
 }
 
 // ---------------- hook 回调：只入队，不改 UMG ----------------
@@ -997,6 +1012,11 @@ auto card_panel_pump() -> void
             try { mbp_card_setup(child); } catch (...) {}
         }
     }
+}
+
+auto last_match_button_offset() -> LastMatchButtonOffset
+{
+    return LastMatchButtonOffset{ g_last_match_offset_x, g_last_match_offset_y };
 }
 
 } // namespace mbpid

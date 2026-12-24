@@ -18,6 +18,10 @@ auto mbp_local_player_controller(UObject* world_context) -> UObject*;
 auto create_profile_button(UObject* entry, UClass* button_class) -> UObject*;
 // 写 Basic_ButtonCutCorner 的按钮文字（先写 ButtonText，再调 SetButtonText / Update Look）。
 auto set_profile_button_text(UObject* button, UClass* button_class) -> void;
+// 通用切角按钮文案：由按钮蓝图自己的 SetButtonText / Update Look 刷新显示。
+auto set_cutcorner_button_text(UObject* button, UClass* button_class, const std::wstring& label) -> void;
+// 打开 Steam 游戏内叠加资料页；接口不可用时返回 false，由调用方回退浏览器。
+auto open_steam_profile_overlay(const std::string& steam_id) -> bool;
 // 用 KismetSystemLibrary:LaunchURL 打开浏览器。
 auto launch_url(const std::string& url) -> void;
 

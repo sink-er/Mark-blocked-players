@@ -30,6 +30,7 @@
 //   placement = bottomleft | infobox | ranks | canvas
 //   action    = overlay | browser | both
 //   offset_x / offset_y / font / height / width
+//   last_match_offset_x / last_match_offset_y（ESC 顶栏「上局玩家信息」按钮专用）
 #pragma once
 
 #include "common.hpp"
@@ -37,9 +38,18 @@
 namespace mbpid
 {
 
+// 「上局玩家信息」顶栏按钮相对默认位置（紧邻「解散队伍」左侧）的偏移。
+struct LastMatchButtonOffset
+{
+    float x = 0.0f;
+    float y = 0.0f;
+};
+
 // 载入 profile_button.txt 并写初始化诊断（构造时调一次）。
 auto card_panel_init() -> void;
 // 游戏线程 200ms 一拍：补装 hook + 落地队列 + 处理定位队列。
 auto card_panel_pump() -> void;
+// profile_button.txt 中 last_match_offset_x / last_match_offset_y 的当前值。
+auto last_match_button_offset() -> LastMatchButtonOffset;
 
 } // namespace mbpid

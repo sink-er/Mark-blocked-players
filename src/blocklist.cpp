@@ -180,4 +180,24 @@ auto blocked_count() -> std::size_t
     return g_blocked_ids.size();
 }
 
+auto local_steam_id() -> std::string
+{
+    static std::mutex mutex;
+    static std::string cached;
+    std::lock_guard<std::mutex> lock(mutex);
+    if (!cached.empty()) return cached;
+
+    HMODULE steam_module = GetModuleHandleW(L"steam_api64.dll");
+    if (!steam_module) return {};
+    auto get_user = reinterpret_cast<SteamUserFn>(GetProcAddress(steam_module, "SteamAPI_SteamUser_v021"));
+    auto get_steam_id = reinterpret_cast<SteamGetSteamIDFn>(GetProcAddress(steam_module, "SteamAPI_ISteamUser_GetSteamID"));
+    if (!get_user || !get_steam_id) return {};
+    void* user = get_user();
+    if (!user) return {};
+    const unsigned long long id = get_steam_id(user);
+    if (id == 0) return {};
+    cached = std::to_string(id);
+    return cached;
+}
+
 } // namespace mbpid

@@ -19,6 +19,14 @@ struct UiStrings
     std::wstring blocked_tag;
     // ESC 玩家卡片的「主页」按钮
     std::wstring profile_button;
+    // ESC 顶栏「上局玩家信息」按钮与弹窗标题
+    std::wstring last_match_button;
+    std::wstring last_match_title;
+    // 弹窗内的房主标签与等级前缀
+    std::wstring host_tag;
+    std::wstring level_prefix;
+    // 四个职业：Scout / Engineer / Driller / Gunner
+    std::array<std::wstring, 4> roles;
 };
 
 // 规范化后的语言码，例如 en / zh-hans / pt-br

@@ -2,6 +2,10 @@
 # Copy this file to <game>/FSD/Binaries/Win64/ue4ss/Mods/MBPId/data/profile_button.txt
 # Changes take effect after restarting the game (no rebuild required).
 #
+# ============================================================================
+# 1. Profile buttons (ESC player-list cards)
+# ============================================================================
+#
 # action = what happens when the button is clicked
 #   overlay = open the game's own Steam profile overlay (default)
 #   browser = open the Steam Community profile in the system browser
@@ -26,3 +30,16 @@ offset_y=0
 font=12
 width=50
 height=20
+#
+# ============================================================================
+# 2. "Last Match Players" button (ESC top bar, left of Leave)
+# ============================================================================
+# Only the two keys below control this button; they are independent of the
+# Profile buttons' offset_x / offset_y above and never move those buttons.
+#
+# Offsets are relative to the built-in position (immediately left of Leave) in
+# Slate design units. 0,0 = the current default position; positive X moves
+# right, positive Y moves down. Applied through UMG RenderTransform.Translation,
+# so only this button moves and the other header buttons are not reflowed.
+last_match_offset_x=0
+last_match_offset_y=0

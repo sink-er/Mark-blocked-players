@@ -18,6 +18,7 @@
 #include "blocklist.hpp"
 #include "card_panel.hpp"
 #include "common.hpp"
+#include "last_match.hpp"
 #include "names.hpp"
 #include "players.hpp"
 #include "server_list.hpp"
@@ -87,6 +88,7 @@ static auto run_game_thread_update() -> void
         last_profiles = now;
         auto t0 = clock::now();
         try { card_panel_pump(); } catch (...) {}
+        try { last_match_pump(); } catch (...) {}
         auto t1 = clock::now();
         perf_profiles += elapsed_ms(t0, t1);
         ++perf_profiles_n;
@@ -154,11 +156,12 @@ public:
     MBPIdMod() : CppUserModBase()
     {
         ModName        = STR("MBPId");
-        ModVersion     = STR("0.1");
-        ModDescription = STR("Player SteamIDs + server list tag + blocked name color + profile button (live Steam blocklist)");
+        ModVersion     = STR("0.2");
+        ModDescription = STR("Server list tag + blocked name color + profile button + last match players (live Steam blocklist)");
         ModAuthors     = STR("local");
         try { card_panel_init(); } catch (...) {}
-        log(STR("[MBPId] constructed v0.1 (game-thread updates)\n"));
+        try { last_match_init(); } catch (...) {}
+        log(STR("[MBPId] constructed v0.2 (game-thread updates)\n"));
         log(STR("[MBPId] UI language: {} / {}\n"),
             ui_strings().blocked_tag, ui_strings().profile_button);
     }

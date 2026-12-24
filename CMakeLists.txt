@@ -31,6 +31,7 @@ add_library(${TARGET} SHARED
     src/server_list.cpp
     src/card_panel.cpp
     src/profile_legacy.cpp
+    src/last_match.cpp
 )
 
 target_compile_features(${TARGET} PRIVATE cxx_std_23)

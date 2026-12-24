@@ -104,9 +104,13 @@ auto create_profile_button(UObject* entry, UClass* button_class) -> UObject*
 
 auto set_profile_button_text(UObject* button, UClass* button_class) -> void
 {
+    set_cutcorner_button_text(button, button_class, ui_strings().profile_button);
+}
+
+auto set_cutcorner_button_text(UObject* button, UClass* button_class, const std::wstring& label) -> void
+{
     if (!button || !button_class) return;
 
-    const std::wstring& label = ui_strings().profile_button;
     set_widget_text(button, STR("ButtonText"), label.c_str());
 
     StringType path = button_class->GetFullName();
@@ -146,6 +150,36 @@ auto set_profile_button_text(UObject* button, UClass* button_class) -> void
         std::vector<uint8_t> buf(static_cast<size_t>(update_fn->GetParmsSize()), 0);
         button->ProcessEvent(update_fn, buf.data());
     }
+}
+
+auto open_steam_profile_overlay(const std::string& steam_id) -> bool
+{
+    if (!is_steam_id(steam_id)) return false;
+
+    using SteamFriendsFn = void* (__cdecl*)();
+    using ActivateOverlayToUserFn = void (__cdecl*)(void*, const char*, unsigned long long);
+    static bool resolved = false;
+    static SteamFriendsFn get_friends = nullptr;
+    static ActivateOverlayToUserFn activate = nullptr;
+    if (!resolved)
+    {
+        resolved = true;
+        HMODULE steam = GetModuleHandleW(L"steam_api64.dll");
+        if (steam)
+        {
+            get_friends = reinterpret_cast<SteamFriendsFn>(GetProcAddress(steam, "SteamAPI_SteamFriends_v017"));
+            activate = reinterpret_cast<ActivateOverlayToUserFn>(
+                GetProcAddress(steam, "SteamAPI_ISteamFriends_ActivateGameOverlayToUser"));
+        }
+    }
+    if (!get_friends || !activate) return false;
+
+    void* friends = get_friends();
+    if (!friends) return false;
+    const unsigned long long id = std::strtoull(steam_id.c_str(), nullptr, 10);
+    if (id == 0) return false;
+    activate(friends, "steamid", id);
+    return true;
 }
 
 auto launch_url(const std::string& url) -> void

@@ -21,5 +21,7 @@ auto refresh_blocklist_if_needed() -> void;
 // 查询单个 ID 是否在名单里。空字符串恒为 false。
 auto is_blocked(const std::string& steam_id) -> bool;
 auto blocked_count() -> std::size_t;
+// 当前登录的本地 SteamID64；Steam 未就绪时返回空（不会缓存失败结果）。
+auto local_steam_id() -> std::string;
 
 } // namespace mbpid
