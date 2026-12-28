@@ -29,8 +29,6 @@ struct UiStrings
     std::array<std::wstring, 4> roles;
 };
 
-// 规范化后的语言码，例如 en / zh-hans / pt-br
-auto ui_language() -> const std::string&;
 // 当前语言的文案（进程内只解析一次）
 auto ui_strings() -> const UiStrings&;
 

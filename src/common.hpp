@@ -46,6 +46,23 @@ namespace mbpid
 using namespace RC;
 using namespace RC::Unreal;
 
+// UFunction 调用参数区的通用缓冲：小参数走栈，超过 256 字节才分配堆内存。
+struct CallBuffer
+{
+    alignas(16) uint8_t inline_storage[256]{};
+    std::vector<uint8_t> heap_storage;
+    uint8_t* data = inline_storage;
+
+    explicit CallBuffer(int32 size)
+    {
+        if (size > static_cast<int32>(sizeof(inline_storage)))
+        {
+            heap_storage.resize(static_cast<size_t>(size), 0);
+            data = heap_storage.data();
+        }
+    }
+};
+
 // ---------- 日志 ----------
 template <typename... Args>
 inline auto log(const TCHAR* fmt, Args&&... args) -> void
@@ -55,7 +72,6 @@ inline auto log(const TCHAR* fmt, Args&&... args) -> void
 
 // ---------- 路径 ----------
 // 所有路径都从 UE4SS 的 Mods 目录推导，仓库里不写死任何本机路径。
-auto mods_directory() -> const std::filesystem::path&;
 // data_file(L"rows.txt") -> <mods>/MBPId/data/rows.txt
 auto data_file(const wchar_t* name) -> std::wstring;
 // SteamAPI 未就绪时的兜底名单：<mods>/MBPMarker/data/ignored.txt
@@ -96,7 +112,5 @@ auto call_remove_child(UObject* panel, UObject* child) -> bool;
 auto is_panel_class(UObject* obj) -> bool;
 auto set_widget_visibility(UObject* widget, uint8 visibility) -> bool;
 auto find_widget_in_tree(UObject* widget, const TCHAR* target, int depth = 0) -> UObject*;
-// 该控件是否挂在服务器列表行下面（卡片逻辑要跳过这些，交给 server_list 处理）
-auto is_under_server_list(UObject* entry) -> bool;
 
 } // namespace mbpid

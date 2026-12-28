@@ -30,7 +30,7 @@ add_library(${TARGET} SHARED
     src/names.cpp
     src/server_list.cpp
     src/card_panel.cpp
-    src/profile_legacy.cpp
+    src/profile_common.cpp
     src/last_match.cpp
 )
 

@@ -5,6 +5,7 @@
 #include "blocklist.hpp"
 
 #include <fstream>
+#include <limits>
 
 namespace mbpid
 {
@@ -12,7 +13,8 @@ namespace mbpid
 namespace
 {
 
-std::unordered_set<std::string> g_blocked_ids;
+using SteamId64 = unsigned long long;
+std::unordered_set<SteamId64> g_blocked_ids;
 std::mutex g_blocklist_mutex;
 std::mutex g_blocklist_refresh_mutex;
 bool g_blocklist_logged = false;
@@ -28,8 +30,24 @@ using SteamFriendByIndexFn  = unsigned long long (__cdecl*)(void*, int, int);
 constexpr int kFriendFlagBlocked = 0x1;
 constexpr int kFriendFlagIgnored = 0x200;
 
+auto parse_steam_id(const std::string& text, SteamId64& out) -> bool
+{
+    if (text.empty() || text.size() > 20) return false;
+    SteamId64 value = 0;
+    for (const char c : text)
+    {
+        if (c < '0' || c > '9') return false;
+        const SteamId64 digit = static_cast<SteamId64>(c - '0');
+        if (value > (std::numeric_limits<SteamId64>::max() - digit) / 10) return false;
+        value = value * 10 + digit;
+    }
+    if (value == 0) return false;
+    out = value;
+    return true;
+}
+
 // 返回 true 表示「成功读到实时列表」（哪怕是空的）；false 表示接口还没就绪。
-auto load_live_steam_blocklist(std::unordered_set<std::string>& ids) -> bool
+auto load_live_steam_blocklist(std::unordered_set<SteamId64>& ids) -> bool
 {
     static HMODULE steam_module = nullptr;
     static SteamFriendsFn get_friends = nullptr;
@@ -80,15 +98,15 @@ auto load_live_steam_blocklist(std::unordered_set<std::string>& ids) -> bool
         any = true;
         for (int i = 0; i < count; ++i)
         {
-            const unsigned long long id = get_by_index(friends, i, flags);
-            if (id != 0) ids.insert(std::to_string(id));
+            const SteamId64 id = get_by_index(friends, i, flags);
+            if (id != 0) ids.insert(id);
         }
     }
     return any;
 }
 
 // ignored.txt：每行 `<steamid64>[\t名字]`；# 开头是注释。
-auto load_blocklist_file(std::unordered_set<std::string>& ids) -> bool
+auto load_blocklist_file(std::unordered_set<SteamId64>& ids) -> bool
 {
     const std::wstring fallback_path = blocklist_fallback_file();
     std::ifstream in(fallback_path, std::ios::binary);
@@ -111,13 +129,8 @@ auto load_blocklist_file(std::unordered_set<std::string>& ids) -> bool
         const size_t tab = line.find('\t');
         const std::string id = trim_ascii(tab == std::string::npos ? line : line.substr(0, tab));
         if (id.size() < 10) continue;
-
-        bool all_digits = true;
-        for (char c : id)
-        {
-            if (c < '0' || c > '9') { all_digits = false; break; }
-        }
-        if (all_digits) ids.insert(id);
+        SteamId64 value = 0;
+        if (parse_steam_id(id, value)) ids.insert(value);
     }
     return true;
 }
@@ -126,7 +139,8 @@ auto load_blocklist() -> void
 {
     static bool live_seen = false;
 
-    std::unordered_set<std::string> ids;
+    std::unordered_set<SteamId64> ids;
+    ids.reserve(256);
     const bool live = load_live_steam_blocklist(ids);
     if (live) live_seen = true;
 
@@ -170,8 +184,10 @@ auto refresh_blocklist_if_needed() -> void
 auto is_blocked(const std::string& steam_id) -> bool
 {
     if (steam_id.empty()) return false;
+    SteamId64 id = 0;
+    if (!parse_steam_id(steam_id, id)) return false;
     std::lock_guard<std::mutex> lock(g_blocklist_mutex);
-    return g_blocked_ids.find(steam_id) != g_blocked_ids.end();
+    return g_blocked_ids.find(id) != g_blocked_ids.end();
 }
 
 auto blocked_count() -> std::size_t

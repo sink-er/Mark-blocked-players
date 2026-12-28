@@ -6,7 +6,7 @@
 
 #include "blocklist.hpp"
 #include "card_panel.hpp"
-#include "profile_legacy.hpp"
+#include "profile_common.hpp"
 #include "ui_strings.hpp"
 
 #include <algorithm>
@@ -30,9 +30,13 @@ FWeakObjectPtr g_menu;
 FWeakObjectPtr g_top_button;
 FWeakObjectPtr g_window;
 FWeakObjectPtr g_close_button;
-std::unordered_map<UObject*, std::string> g_profile_buttons;
+struct ProfileButtonLink
+{
+    FWeakObjectPtr button;
+    std::string steam_id;
+};
+std::unordered_map<UObject*, ProfileButtonLink> g_profile_buttons;
 bool g_window_open = false;
-bool g_hook_basic_click = false;
 
 std::mutex g_action_mutex;
 enum class PendingAction { None, Open, Close, Profile };
@@ -327,7 +331,19 @@ auto last_match_poll_roster() -> void
     std::vector<UObject*> states;
     UObjectGlobals::FindAllOf(STR("PlayerState"), states);
 
-    std::vector<LastMatchPlayer> seen;
+    // 每 200ms 只做轻量的状态分类；玩家详细字段（名字/职业/等级/房主）最多每秒
+    // 或 PlayerState 集合变化时读取一次，避免每拍重复反射导出。
+    static std::vector<FWeakObjectPtr> detail_states;
+    static std::vector<LastMatchPlayer> cached_seen;
+    static std::chrono::steady_clock::time_point last_detail{};
+    static bool had_any_in_mission = false;
+    static bool details_incomplete = false;
+    static int detail_fail_streak = 0;
+    static std::chrono::steady_clock::time_point incomplete_retry_at{};
+    static std::unordered_set<std::string> logged_state_kinds;
+
+    std::vector<UObject*> mission_states;
+    mission_states.reserve(states.size());
     bool any_mission_state = false;
     bool any_other_state = false;
     for (UObject* raw : states)
@@ -338,34 +354,106 @@ auto last_match_poll_roster() -> void
         UClass* cls = ps->GetClassPrivate();
         if (!cls) continue;
         const std::string cls_name = wstr_to_utf8(StringType(cls->GetName()));
-        const bool flag = bool_text(export_property(ps, STR("IsInMission")));
         // 实战发现任务里的 BP_PlayerState_C 的 IsInMission 可能为 false/未更新，
         // 因此以 PlayerState 类本身判定：SpaceRig 子类与标题界面的原生 PlayerState 是局外状态，
         // 其余（任务里的 BP_PlayerState_C 等）都视为本局任务状态。
         const bool is_space_rig = cls_name.find("SpaceRig") != std::string::npos;
         const bool is_native_title = cls_name == "PlayerState";
-        const bool is_mission_state = flag || (!is_space_rig && !is_native_title && cls_name.find("PlayerState") != std::string::npos);
-        const std::string state_path = wstr_to_utf8(ps->GetPathName());
-        const size_t persistent = state_path.find(":PersistentLevel");
-        diag_once("state " + cls_name + " map=" + state_path.substr(0, persistent)
-            + " IsInMission=" + (flag ? "1" : "0") + " active=" + (is_mission_state ? "1" : "0"));
+        const bool class_says_mission =
+            !is_space_rig && !is_native_title && cls_name.find("PlayerState") != std::string::npos;
+        // 只有类名无法判定为任务状态时才需要导出 IsInMission 布尔值。
+        const bool flag = class_says_mission ? false : bool_text(export_property(ps, STR("IsInMission")));
+        const bool is_mission_state = class_says_mission || flag;
+        // 每种“类名+归类”只构造一次路径诊断字符串，不放进 200ms 热路径。
+        const std::string state_kind = cls_name + (is_mission_state ? "#mission" : "#other");
+        if (logged_state_kinds.insert(state_kind).second)
+        {
+            const std::string state_path = wstr_to_utf8(ps->GetPathName());
+            const size_t persistent = state_path.find(":PersistentLevel");
+            const bool diag_flag = class_says_mission
+                ? bool_text(export_property(ps, STR("IsInMission")))
+                : flag;
+            diag_once("state " + cls_name + " map=" + state_path.substr(0, persistent)
+                + " IsInMission=" + (diag_flag ? "1" : "0") + " active=" + (is_mission_state ? "1" : "0"));
+        }
         if (!is_mission_state)
         {
             any_other_state = true;
             continue;
         }
         any_mission_state = true;
-
-        LastMatchPlayer player;
-        if (!read_player_record(ps, player)) continue;
-        seen.push_back(player);
+        mission_states.push_back(ps);
     }
     // 过渡期旧任务 PlayerState 可能尚未回收（例如回到空间站时同时看到旧任务+新空间站状态）。
     // 只要当前还存在任何局外 PlayerState，就认为本局已经结束并立即收口。
     const bool any_in_mission = any_mission_state && !any_other_state;
 
+    bool topology_changed = detail_states.size() != mission_states.size();
+    if (!topology_changed)
+    {
+        for (size_t i = 0; i < mission_states.size(); ++i)
+        {
+            if (detail_states[i].Get() != mission_states[i])
+            {
+                topology_changed = true;
+                break;
+            }
+        }
+    }
+    const auto now = std::chrono::steady_clock::now();
+    const bool detail_stale = std::chrono::duration_cast<std::chrono::milliseconds>(now - last_detail).count() >= 1000;
+    const bool incomplete_retry_due = details_incomplete && now >= incomplete_retry_at;
+    const bool need_detail = any_in_mission
+        && (topology_changed || !had_any_in_mission || detail_stale || incomplete_retry_due);
+
+    std::vector<LastMatchPlayer> seen;
+    if (need_detail)
+    {
+        seen.reserve(mission_states.size());
+        details_incomplete = false;
+        int failed = 0;
+        for (UObject* ps : mission_states)
+        {
+            LastMatchPlayer player;
+            if (read_player_record(ps, player)) seen.push_back(player);
+            else ++failed;
+        }
+        if (failed > 0)
+        {
+            details_incomplete = true;
+            // 迟到字段先每拍重试几次；持续失败的坏记录退避到 1s 节奏，避免永久 5Hz 全量读取。
+            detail_fail_streak = std::min(detail_fail_streak + 1, 10);
+            const auto retry_delay = detail_fail_streak <= 3
+                ? std::chrono::milliseconds(200)
+                : std::chrono::milliseconds(1000);
+            incomplete_retry_at = now + retry_delay;
+        }
+        else
+        {
+            detail_fail_streak = 0;
+        }
+        detail_states.clear();
+        detail_states.reserve(mission_states.size());
+        for (UObject* ps : mission_states) detail_states.emplace_back(ps);
+        cached_seen = seen;
+        last_detail = now;
+    }
+    else if (any_in_mission)
+    {
+        seen = cached_seen;
+    }
+    else
+    {
+        detail_states.clear();
+        cached_seen.clear();
+        details_incomplete = false;
+        detail_fail_streak = 0;
+    }
+    had_any_in_mission = any_in_mission;
+
     bool finalized = false;
     bool roster_changed = false;
+    bool in_mission_after = false;
     std::vector<LastMatchPlayer> final_copy;
     {
         std::lock_guard<std::mutex> lock(g_roster_mutex);
@@ -394,9 +482,10 @@ auto last_match_poll_roster() -> void
             diag("match ended; finalized players=" + std::to_string(final_copy.size()));
             g_current_match.clear();
         }
+        in_mission_after = g_in_mission;
     }
 
-    if (roster_changed && g_in_mission)
+    if (roster_changed && in_mission_after)
     {
         std::vector<LastMatchPlayer> cur;
         { std::lock_guard<std::mutex> lock(g_roster_mutex); cur = g_current_match; }
@@ -432,126 +521,6 @@ auto new_native_widget(UObject* outer, const TCHAR* class_path, const TCHAR* nam
     unique_name += STR("_");
     unique_name += std::to_wstring(++sequence).c_str();
     return UObjectGlobals::NewObject<UObject>(outer, cls, FName(unique_name.c_str(), FNAME_Add));
-}
-
-auto call_bool(UObject* obj, const TCHAR* fn_path, const TCHAR* param, bool value) -> bool
-{
-    if (!obj) return false;
-    UFunction* fn = find_ufunction(fn_path);
-    if (!fn) return false;
-    const int32 size = fn->GetParmsSize();
-    if (size <= 0) return false;
-    std::vector<uint8_t> buf(static_cast<size_t>(size), 0);
-    FProperty* p = fn->FindProperty(FName(param, FNAME_Find));
-    if (!p) return false;
-    const int32 offset = p->GetOffset_Internal();
-    if (offset < 0 || offset + static_cast<int32>(sizeof(bool)) > size) return false;
-    *reinterpret_cast<bool*>(&buf[static_cast<size_t>(offset)]) = value;
-    obj->ProcessEvent(fn, buf.data());
-    return true;
-}
-
-auto call_int(UObject* obj, const TCHAR* fn_path, const TCHAR* param, int32 value) -> bool
-{
-    if (!obj) return false;
-    UFunction* fn = find_ufunction(fn_path);
-    if (!fn) return false;
-    const int32 size = fn->GetParmsSize();
-    if (size <= 0) return false;
-    std::vector<uint8_t> buf(static_cast<size_t>(size), 0);
-    FProperty* p = fn->FindProperty(FName(param, FNAME_Find));
-    if (!p) return false;
-    *reinterpret_cast<int32*>(&buf[p->GetOffset_Internal()]) = value;
-    obj->ProcessEvent(fn, buf.data());
-    return true;
-}
-
-auto call_floats(UObject* obj, const TCHAR* fn_path, const TCHAR* param, const float* values, int count) -> bool
-{
-    if (!obj || count <= 0) return false;
-    UFunction* fn = find_ufunction(fn_path);
-    if (!fn) return false;
-    const int32 size = fn->GetParmsSize();
-    if (size <= 0) return false;
-    std::vector<uint8_t> buf(static_cast<size_t>(size), 0);
-    FProperty* p = fn->FindProperty(FName(param, FNAME_Find));
-    if (!p || p->GetSize() < count * static_cast<int32>(sizeof(float))) return false;
-    void* dst = p->ContainerPtrToValuePtr<void>(buf.data());
-    if (!dst) return false;
-    auto* target = reinterpret_cast<float*>(dst);
-    for (int i = 0; i < count; ++i) target[i] = values[i];
-    obj->ProcessEvent(fn, buf.data());
-    return true;
-}
-
-auto call_update_look(UObject* button, UClass* button_class) -> void
-{
-    if (!button || !button_class) return;
-    StringType path = button_class->GetPathName();
-    path += STR(":Update Look");
-    if (UFunction* fn = find_ufunction(path.c_str()))
-    {
-        std::vector<uint8_t> buf(static_cast<size_t>(fn->GetParmsSize()), 0);
-        button->ProcessEvent(fn, buf.data());
-    }
-}
-
-auto call_set_font(UObject* button, UClass* button_class, int font_size) -> void
-{
-    if (!button || !button_class) return;
-    StringType path = button_class->GetPathName();
-    path += STR(":SetFontSize");
-    UFunction* fn = find_ufunction(path.c_str());
-    if (!fn) return;
-    const int32 size = fn->GetParmsSize();
-    if (size <= 0) return;
-    std::vector<uint8_t> buf(static_cast<size_t>(size), 0);
-    FProperty* p = fn->FindProperty(FName(STR("FontSize"), FNAME_Find));
-    if (!p) p = fn->FindProperty(FName(STR("InFontSize"), FNAME_Find));
-    if (!p) return;
-    *reinterpret_cast<int32*>(&buf[p->GetOffset_Internal()]) = font_size;
-    button->ProcessEvent(fn, buf.data());
-}
-
-auto call_sizebox(UObject* sizer, const TCHAR* func, const TCHAR* param, float value) -> bool
-{
-    if (!sizer) return false;
-    StringType path = STR("/Script/UMG.SizeBox:");
-    path += func;
-    UFunction* fn = find_ufunction(path.c_str());
-    if (!fn) return false;
-    const int32 size = fn->GetParmsSize();
-    if (size <= 0) return false;
-    std::vector<uint8_t> buf(static_cast<size_t>(size), 0);
-    FProperty* p = fn->FindProperty(FName(param, FNAME_Find));
-    if (!p) return false;
-    *reinterpret_cast<float*>(&buf[p->GetOffset_Internal()]) = value;
-    sizer->ProcessEvent(fn, buf.data());
-    return true;
-}
-
-auto set_slot_padding(UObject* widget, float left, float top, float right, float bottom) -> void
-{
-    UObject* slot = get_object_prop(widget, STR("Slot"));
-    if (!slot) return;
-    UClass* slot_cls = slot->GetClassPrivate();
-    if (!slot_cls) return;
-    StringType path = STR("/Script/UMG.");
-    path += slot_cls->GetName();
-    path += STR(":SetPadding");
-    UFunction* fn = find_ufunction(path.c_str());
-    if (!fn) return;
-    const int32 size = fn->GetParmsSize();
-    if (size <= 0) return;
-    std::vector<uint8_t> buf(static_cast<size_t>(size), 0);
-    FProperty* p = fn->FindProperty(FName(STR("InPadding"), FNAME_Find));
-    if (!p) p = fn->FindProperty(FName(STR("Padding"), FNAME_Find));
-    if (!p) return;
-    void* dst = p->ContainerPtrToValuePtr<void>(buf.data());
-    if (!dst) return;
-    auto* margin = reinterpret_cast<float*>(dst);
-    margin[0] = left; margin[1] = top; margin[2] = right; margin[3] = bottom;
-    slot->ProcessEvent(fn, buf.data());
 }
 
 auto set_sizebox_size(UObject* box, float width, float height) -> void
@@ -601,27 +570,12 @@ auto make_text(UObject* outer, const TCHAR* name, const std::wstring& text,
 
 auto add_to_canvas(UObject* canvas, UObject* child, float z_order) -> UObject*
 {
-    if (!canvas || !child) return nullptr;
-    UFunction* fn = find_ufunction(STR("/Script/UMG.CanvasPanel:AddChildToCanvas"));
-    if (!fn) return nullptr;
-    const int32 size = fn->GetParmsSize();
-    if (size <= 0) return nullptr;
-    std::vector<uint8_t> buf(static_cast<size_t>(size), 0);
-    FProperty* content = fn->FindProperty(FName(STR("Content"), FNAME_Find));
-    FProperty* ret = fn->FindProperty(FName(STR("ReturnValue"), FNAME_Find));
-    if (!content || !ret) return nullptr;
-    *reinterpret_cast<UObject**>(&buf[content->GetOffset_Internal()]) = child;
-    canvas->ProcessEvent(fn, buf.data());
-    UObject* slot = *reinterpret_cast<UObject**>(&buf[ret->GetOffset_Internal()]);
+    UObject* slot = add_widget_to_canvas(canvas, child, static_cast<int32>(z_order));
     if (!slot) return nullptr;
-    call_bool(slot, STR("/Script/UMG.CanvasPanelSlot:SetAutoSize"), STR("InbAutoSize"), true);
     const float anchors[4] = { 0.5f, 0.5f, 0.5f, 0.5f };
     const float align[2] = { 0.5f, 0.5f };
     const float pos[2] = { 0.0f, 0.0f };
-    call_floats(slot, STR("/Script/UMG.CanvasPanelSlot:SetAnchors"), STR("InAnchors"), anchors, 4);
-    call_floats(slot, STR("/Script/UMG.CanvasPanelSlot:SetAlignment"), STR("InAlignment"), align, 2);
-    call_floats(slot, STR("/Script/UMG.CanvasPanelSlot:SetPosition"), STR("InPosition"), pos, 2);
-    call_int(slot, STR("/Script/UMG.CanvasPanelSlot:SetZOrder"), STR("InZOrder"), static_cast<int32>(z_order));
+    set_canvas_slot_layout(slot, anchors, align, pos);
     return slot;
 }
 
@@ -635,17 +589,17 @@ auto apply_basic_button_look(UObject* button, UClass* cls, UObject* reference, f
     }
     set_float_prop(button, STR("Width (minimum)"), width);
     set_float_prop(button, STR("Height"), height);
-    call_set_font(button, cls, font);
-    call_update_look(button, cls);
+    set_button_font_size(button, cls, font);
+    update_button_look(button, cls);
 
     UObject* sizer = get_object_prop(button, STR("Sizer"));
     if (!sizer) sizer = find_widget_in_tree(button, STR("Sizer"));
     if (sizer)
     {
-        call_sizebox(sizer, STR("SetMinDesiredWidth"), STR("InMinDesiredWidth"), width);
-        call_sizebox(sizer, STR("SetWidthOverride"), STR("InWidthOverride"), width);
-        call_sizebox(sizer, STR("SetHeightOverride"), STR("InHeightOverride"), height);
-        call_sizebox(sizer, STR("SetMinDesiredHeight"), STR("InMinDesiredHeight"), 0.0f);
+        sizebox_call(sizer, STR("SetMinDesiredWidth"), STR("InMinDesiredWidth"), width);
+        sizebox_call(sizer, STR("SetWidthOverride"), STR("InWidthOverride"), width);
+        sizebox_call(sizer, STR("SetHeightOverride"), STR("InHeightOverride"), height);
+        sizebox_call(sizer, STR("SetMinDesiredHeight"), STR("InMinDesiredHeight"), 0.0f);
     }
 }
 
@@ -662,22 +616,13 @@ auto create_basic_button(UObject* menu, UClass* cls, const std::wstring& label, 
 
 // ---------------- 弹窗 ----------------
 
-auto remove_from_parent(UObject* widget) -> void
-{
-    if (!widget) return;
-    static UFunction* fn = find_ufunction(STR("/Script/UMG.Widget:RemoveFromParent"));
-    if (!fn) return;
-    std::vector<uint8_t> buf(static_cast<size_t>(fn->GetParmsSize()), 0);
-    widget->ProcessEvent(fn, buf.data());
-}
-
 auto close_window_locked() -> void
 {
     UObject* window = g_window.Get();
     if (window)
     {
         set_widget_visibility(window, 1);
-        remove_from_parent(window);
+        remove_widget_from_parent(window);
     }
     g_window = FWeakObjectPtr{};
     g_close_button = FWeakObjectPtr{};
@@ -801,7 +746,7 @@ auto build_window(UObject* menu, UClass* basic_cls, UObject* exit_ref) -> UObjec
         {
             if (call_add_child(row, profile_btn))
             {
-                g_profile_buttons[profile_btn] = player.steam_id;
+                g_profile_buttons[profile_btn] = ProfileButtonLink{ FWeakObjectPtr(profile_btn), player.steam_id };
             }
         }
 
@@ -810,7 +755,7 @@ auto build_window(UObject* menu, UClass* basic_cls, UObject* exit_ref) -> UObjec
 
     if (!add_to_canvas(canvas, outer, 120.0f))
     {
-        remove_from_parent(outer);
+        remove_widget_from_parent(outer);
         return nullptr;
     }
     return outer;
@@ -822,6 +767,8 @@ auto open_window_locked(UObject* menu, UClass* basic_cls, UObject* exit_ref) -> 
     UObject* window = build_window(menu, basic_cls, exit_ref);
     if (!window)
     {
+        // build_window 可能已经登记了部分行按钮/关闭按钮，失败时统一回滚窗口状态。
+        close_window_locked();
         diag("open window failed");
         return;
     }
@@ -839,34 +786,8 @@ auto find_widget_any(UObject* menu, const TCHAR* name) -> UObject*
     return find_widget_in_tree(menu, name);
 }
 
-// 顶栏按钮位于 HorizontalBox 内，没有 CanvasPanelSlot.Position 可写。这里用 UMG 的
-// RenderTransform.Translation 平移：只移动该按钮的绘制与命中区域，不重排其他顶栏按钮。
-// 0,0 不改任何属性，保持当前默认位置。返回 false 表示接口/属性不可用。
-auto apply_widget_translation(UObject* widget, float x, float y) -> bool
-{
-    if (!widget) return false;
-    if (x == 0.0f && y == 0.0f) return true;
-
-    const float translation[2] = { x, y };
-    if (call_floats(widget, STR("/Script/UMG.Widget:SetRenderTranslation"),
-                    STR("Translation"), translation, 2))
-        return true;
-
-    // 兜底：直接写 RenderTransform.Translation（FVector2D，两个 float）。
-    FProperty* transform_prop = widget->GetPropertyByNameInChain(STR("RenderTransform"));
-    FStructProperty* struct_prop = CastField<FStructProperty>(transform_prop);
-    if (!struct_prop) return false;
-    UScriptStruct* transform_struct = struct_prop->GetStruct();
-    if (!transform_struct) return false;
-    FProperty* translation_prop = transform_struct->FindProperty(FName(STR("Translation"), FNAME_Find));
-    if (!translation_prop || translation_prop->GetSize() < static_cast<int32>(sizeof(translation))) return false;
-    const int32 offset = translation_prop->GetOffset_Internal();
-    if (offset < 0 || offset + static_cast<int32>(sizeof(translation)) > struct_prop->GetSize()) return false;
-    uint8* transform_ptr = static_cast<uint8*>(transform_prop->ContainerPtrToValuePtr<void>(widget));
-    if (!transform_ptr) return false;
-    std::memcpy(transform_ptr + offset, translation, sizeof(translation));
-    return true;
-}
+// 顶栏按钮位于 HorizontalBox 内，没有 CanvasPanelSlot.Position 可写，偏移由
+// profile_common 的 apply_widget_translation 通过 RenderTransform.Translation 应用。
 
 auto inject_top_button(UObject* menu, UClass* basic_cls, UObject* exit_ref) -> UObject*
 {
@@ -919,7 +840,7 @@ auto inject_top_button(UObject* menu, UClass* basic_cls, UObject* exit_ref) -> U
         children.push_back(child);
     }
     diag_once("inject: header=" + wstr_to_utf8(header->GetPathName()) + " children=" + child_names);
-    if (leave_pos < 0) { diag_once("inject: leave not child of header"); remove_from_parent(button); return nullptr; }
+    if (leave_pos < 0) { diag_once("inject: leave not child of header"); remove_widget_from_parent(button); return nullptr; }
     std::vector<UObject*> tail(children.begin() + leave_pos, children.end());
 
     for (int32 i = static_cast<int32>(tail.size()) - 1; i >= 0; --i) call_remove_child(header, tail[static_cast<size_t>(i)]);
@@ -927,7 +848,7 @@ auto inject_top_button(UObject* menu, UClass* basic_cls, UObject* exit_ref) -> U
     {
         diag_once("inject: add child failed");
         for (UObject* child : tail) call_add_child(header, child);
-        remove_from_parent(button);
+        remove_widget_from_parent(button);
         return nullptr;
     }
     for (UObject* child : tail) call_add_child(header, child);
@@ -976,54 +897,21 @@ auto last_match_on_click(UObject* button) -> void
         return;
     }
     auto it = g_profile_buttons.find(button);
-    if (it != g_profile_buttons.end())
+    if (it != g_profile_buttons.end() && it->second.button.Get() == button)
     {
         std::lock_guard<std::mutex> alock(g_action_mutex);
         g_pending_action = PendingAction::Profile;
-        g_pending_profile_id = it->second;
+        g_pending_profile_id = it->second.steam_id;
     }
 }
 
-auto on_click_post(UnrealScriptFunctionCallableContext& ctx, void*) -> void
+// 公共切角按钮点击分发器回调：只处理上局窗口自己登记的按钮。
+auto on_last_match_button_click(UObject* button) -> void
 {
-    try { last_match_on_click(ctx.Context); } catch (...) {}
+    try { last_match_on_click(button); } catch (...) {}
 }
 
-auto noop_pre(UnrealScriptFunctionCallableContext&, void*) -> void {}
-
-auto hook_one(UClass* cls, const TCHAR* func_name) -> bool
-{
-    if (!cls) return false;
-    StringType path = cls->GetPathName();
-    path += STR(":");
-    path += func_name;
-    UFunction* fn = find_ufunction(path.c_str());
-    if (!fn) return false;
-    try
-    {
-        UObjectGlobals::RegisterHook(fn, noop_pre, on_click_post, nullptr);
-        return true;
-    }
-    catch (...) { return false; }
-}
-
-auto ensure_click_hooks() -> void
-{
-    if (!g_hook_basic_click)
-    {
-        UClass* cls = UObjectGlobals::StaticFindObject<UClass*>(nullptr, nullptr, kBasicButtonClass);
-        diag_once(std::string("hook basic: class=") + (cls ? "yes" : "no"));
-        if (cls)
-        {
-            bool ok = hook_one(cls, STR("Click"));
-            ok |= hook_one(cls, STR("BndEvt__Button_0_K2Node_ComponentBoundEvent_0_OnButtonClickedEvent__DelegateSignature"));
-            diag_once(std::string("hook basic: registered=") + (ok ? "yes" : "no"));
-            if (ok) g_hook_basic_click = true;
-        }
-    }
-}
-
-auto process_pending_actions(UObject* menu, UClass* basic_cls, UObject* exit_ref) -> void
+auto process_pending_actions(UObject* menu, UClass* basic_cls) -> void
 {
     PendingAction action = PendingAction::None;
     std::string profile_id;
@@ -1047,6 +935,8 @@ auto process_pending_actions(UObject* menu, UClass* basic_cls, UObject* exit_ref
     if (!menu) return;
     if (action == PendingAction::Open)
     {
+        // exit_ref 只有真正要构建窗口时才需要，避免稳态每 200ms 做一次控件树查找。
+        UObject* exit_ref = find_widget_any(menu, STR("BTN_Exit"));
         std::lock_guard<std::mutex> lock(g_ui_mutex);
         open_window_locked(menu, basic_cls, exit_ref);
     }
@@ -1068,20 +958,64 @@ auto widget_collapsed(UObject* widget) -> bool
 
 auto pump_escape_menu() -> void
 {
-    std::vector<UObject*> menus;
-    UObjectGlobals::FindAllOf(STR("MENU_EscapeMenu_C"), menus);
+    static int hidden_probes = 0;
     UObject* menu = nullptr;
-    for (UObject* raw : menus)
     {
-        UObject* candidate = as_live_object(raw);
-        if (!candidate) continue;
-        const std::string path = wstr_to_utf8(candidate->GetPathName());
-        if (path.find("Default__") != std::string::npos) continue;
-        if (!widget_collapsed(candidate))
+        std::lock_guard<std::mutex> lock(g_ui_mutex);
+        UObject* tracked = g_menu.Get();
+        if (tracked && !widget_collapsed(tracked)) menu = tracked;
+    }
+    if (menu) hidden_probes = 0;
+
+    if (!menu)
+    {
+        // 已跟踪的菜单实例只是隐藏时：隐藏后的前几拍保持 200ms 快扫，之后退避到 2s
+        // 兜底扫一次（同实例重新显示会直接由上面的 Visibility 检查命中）；
+        // 没有跟踪实例（首次打开/被销毁）时才每拍扫描。
+        bool tracked_alive = false;
+        bool should_scan = false;
         {
-            diag_once("menu instance: " + path);
-            menu = candidate;
-            break;
+            std::lock_guard<std::mutex> lock(g_ui_mutex);
+            tracked_alive = g_menu.Get() != nullptr;
+        }
+        if (!tracked_alive)
+        {
+            hidden_probes = 0;
+            should_scan = true;
+        }
+        else
+        {
+            ++hidden_probes;
+            if (hidden_probes <= 5)
+            {
+                should_scan = true;
+            }
+            else
+            {
+                static auto last_hidden_scan = std::chrono::steady_clock::now();
+                const auto now = std::chrono::steady_clock::now();
+                if (std::chrono::duration_cast<std::chrono::milliseconds>(now - last_hidden_scan).count() >= 2000)
+                {
+                    last_hidden_scan = now;
+                    should_scan = true;
+                }
+            }
+        }
+        if (should_scan)
+        {
+            std::vector<UObject*> menus;
+            UObjectGlobals::FindAllOf(STR("MENU_EscapeMenu_C"), menus);
+            for (UObject* raw : menus)
+            {
+                UObject* candidate = as_live_object(raw);
+                if (!candidate || widget_collapsed(candidate)) continue;
+                const std::string path = wstr_to_utf8(candidate->GetPathName());
+                if (path.find("Default__") != std::string::npos) continue;
+                diag_once("menu instance: " + path);
+                menu = candidate;
+                break;
+            }
+            if (menu) hidden_probes = 0;
         }
     }
 
@@ -1116,7 +1050,7 @@ auto pump_escape_menu() -> void
         if (button) g_top_button = FWeakObjectPtr(button);
         else diag("inject top button failed");
     }
-    if (g_window_open && !g_window.Get()) g_window_open = false;
+    if (g_window_open && !g_window.Get()) close_window_locked();
 }
 
 } // namespace
@@ -1150,25 +1084,24 @@ auto last_match_init() -> void
         std::lock_guard<std::mutex> lock(g_roster_mutex);
         g_last_match = std::move(saved);
     }
+    register_basic_button_click_handler(on_last_match_button_click);
     diag("restored last match players=" + std::to_string(restored));
 }
 
 auto last_match_pump() -> void
 {
-    ensure_click_hooks();
     last_match_poll_roster();
 
-    UClass* basic_cls = UObjectGlobals::StaticFindObject<UClass*>(nullptr, nullptr, kBasicButtonClass);
+    static UClass* basic_cls = nullptr;
+    if (!basic_cls) basic_cls = UObjectGlobals::StaticFindObject<UClass*>(nullptr, nullptr, kBasicButtonClass);
     pump_escape_menu();
 
     UObject* menu_raw = nullptr;
-    UObject* exit_ref = nullptr;
     {
         std::lock_guard<std::mutex> lock(g_ui_mutex);
         menu_raw = g_menu.Get();
-        if (menu_raw) exit_ref = find_widget_any(menu_raw, STR("BTN_Exit"));
     }
-    process_pending_actions(menu_raw, basic_cls, exit_ref);
+    process_pending_actions(menu_raw, basic_cls);
 }
 
 } // namespace mbpid

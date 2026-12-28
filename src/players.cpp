@@ -32,7 +32,7 @@ auto dump_players() -> void
     std::string out;
     std::unordered_map<std::string, PlayerNameId> name_map;
     int with_id = 0;
-    std::vector<std::string> seen;
+    std::unordered_set<std::string> seen;
 
     for (UObject* ps : states)
     {
@@ -44,10 +44,7 @@ auto dump_players() -> void
         std::string uid = trim_ascii(export_property(ps, STR("UniqueId")));
         if (uid.empty()) continue;
 
-        bool dup = false;
-        for (auto& s : seen) { if (s == uid) { dup = true; break; } }
-        if (dup) continue;
-        seen.push_back(uid);
+        if (!seen.insert(uid).second) continue;
         ++with_id;
 
         if (!name.empty())
@@ -66,7 +63,21 @@ auto dump_players() -> void
         out += uid + "\t" + name + "\n";
     }
 
-    if (with_id == 0) return;
+    static int last_logged_states = -1;
+    static int last_logged_with_id = -1;
+    auto log_counts_if_changed = [&]() {
+        const int state_count = static_cast<int>(states.size());
+        if (state_count == last_logged_states && with_id == last_logged_with_id) return;
+        last_logged_states = state_count;
+        last_logged_with_id = with_id;
+        log(STR("[MBPId] PlayerStates={} uniqueWithId={}\n"), states.size(), with_id);
+    };
+
+    if (with_id == 0)
+    {
+        log_counts_if_changed();
+        return;
+    }
 
     {
         std::lock_guard<std::mutex> lock(g_player_name_map_mutex);
@@ -79,7 +90,7 @@ auto dump_players() -> void
     std::error_code exists_ec;
     if (have_written && out == last_written && std::filesystem::exists(final_path, exists_ec))
     {
-        log(STR("[MBPId] PlayerStates={} uniqueWithId={}\n"), states.size(), with_id);
+        log_counts_if_changed();
         return;
     }
 
@@ -111,7 +122,7 @@ auto dump_players() -> void
         std::filesystem::remove(tmp, remove_ec);
     }
 
-    log(STR("[MBPId] PlayerStates={} uniqueWithId={}\n"), states.size(), with_id);
+    log_counts_if_changed();
 }
 
 auto get_steam_id_by_player_name(const std::string& name) -> std::string

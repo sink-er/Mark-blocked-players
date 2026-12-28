@@ -16,6 +16,9 @@ namespace
 {
 
 bool g_hooked = false;
+// 记录曾经挂过 MBP_Tag 的父容器；未记录过的非命中行不需要遍历子控件清理。
+// 值存弱引用，用于识别 UObject 地址回收复用。
+std::unordered_map<UObject*, FWeakObjectPtr> g_tagged_parents;
 
 // ---------- 房主 SteamID ----------
 // 行控件的 Session 是 FBlueprintSessionResult；反射调用
@@ -90,42 +93,63 @@ auto is_our_tag(UObject* child) -> bool
     return child->GetName().find(STR("MBP_Tag")) == 0;
 }
 
-auto count_our_tags(UObject* parent) -> int32
+struct ChildTagInfo
 {
-    int32 n = 0;
-    const int32 count = call_get_children_count(parent);
-    for (int32 i = 0; i < count; ++i)
-    {
-        UObject* child = call_get_child_at(parent, i);
-        if (is_our_tag(child)) ++n;
-    }
-    return n;
-}
+    int32 children = 0;
+    int32 tag_count = 0;
+    UObject* tag = nullptr;
+    int32 tag_index = -1;
+    int32 region_index = -1;
+};
 
-auto find_our_tag(UObject* parent) -> UObject*
+auto inspect_children(UObject* parent, UObject* region) -> ChildTagInfo
 {
-    const int32 count = call_get_children_count(parent);
-    for (int32 i = 0; i < count; ++i)
+    ChildTagInfo info;
+    if (!parent) return info;
+    info.children = call_get_children_count(parent);
+    for (int32 i = 0; i < info.children; ++i)
     {
         UObject* child = call_get_child_at(parent, i);
-        if (is_our_tag(child)) return child;
+        if (!child) continue;
+        if (is_our_tag(child))
+        {
+            ++info.tag_count;
+            if (!info.tag)
+            {
+                info.tag = child;
+                info.tag_index = i;
+            }
+        }
+        if (child == region) info.region_index = i;
     }
-    return nullptr;
+    return info;
 }
 
 // 移除容器里所有我们创建的标签（阶段清理，避免刷新后堆积）
-auto remove_all_our_tags(UObject* parent) -> int32
+auto remove_all_our_tags(UObject* parent) -> void
 {
-    int32 removed = 0;
     for (int32 i = call_get_children_count(parent) - 1; i >= 0; --i)
     {
         UObject* child = call_get_child_at(parent, i);
         if (is_our_tag(child))
         {
-            if (call_remove_child(parent, child)) ++removed;
+            call_remove_child(parent, child);
         }
     }
-    return removed;
+}
+
+auto remember_tagged_parent(UObject* parent) -> void
+{
+    if (parent) g_tagged_parents[parent] = FWeakObjectPtr(parent);
+}
+
+auto prune_tagged_parents() -> void
+{
+    for (auto it = g_tagged_parents.begin(); it != g_tagged_parents.end();)
+    {
+        if (it->second.Get() != it->first) it = g_tagged_parents.erase(it);
+        else ++it;
+    }
 }
 
 // 把控件颜色改成红色（FSlateColor 内部第一个成员是 FLinearColor）
@@ -145,7 +169,7 @@ auto force_red(UObject* widget) -> bool
 
 // ---------- 行控件打标（只插入自有控件，不改游戏文本） ----------
 // 只有房主 SteamID 命中屏蔽名单时才加标签；未命中或会话已换则移除旧标签。
-auto tag_row(UObject* row, const std::string* known_host_id = nullptr) -> bool
+auto tag_row(UObject* row, const std::string* known_host_id = nullptr, int known_blocked = -1) -> bool
 {
     row = as_live_object(row);
     if (!row) return false;
@@ -156,21 +180,35 @@ auto tag_row(UObject* row, const std::string* known_host_id = nullptr) -> bool
     UObject* parent = call_get_parent(region_widget);
     if (!parent) return false;
 
-    refresh_blocklist_if_needed();
     const std::string host_id = known_host_id ? *known_host_id : get_host_id(row);
-    if (!is_blocked(host_id))
+    bool blocked = false;
+    if (known_blocked >= 0)
     {
-        remove_all_our_tags(parent);
+        blocked = known_blocked != 0;
+    }
+    else
+    {
+        refresh_blocklist_if_needed();
+        blocked = is_blocked(host_id);
+    }
+    if (!blocked)
+    {
+        auto tracked = g_tagged_parents.find(parent);
+        if (tracked != g_tagged_parents.end())
+        {
+            const bool same_parent = tracked->second.Get() == parent;
+            g_tagged_parents.erase(tracked);
+            if (same_parent) remove_all_our_tags(parent);
+        }
         return false;
     }
 
-    const int32 tags_before = count_our_tags(parent);
-    UObject* tag = find_our_tag(parent);
-    const bool created = tags_before != 1 || !tag;
-    if (created)
+    ChildTagInfo info = inspect_children(parent, region_widget);
+    UObject* tag = info.tag;
+    if (info.tag_count != 1 || !tag)
     {
         // 没有标签，或异常残留了多个标签：清空后重建一个。
-        if (tags_before > 0) remove_all_our_tags(parent);
+        if (info.tag_count > 0) remove_all_our_tags(parent);
 
         UClass* tb_class = UObjectGlobals::StaticFindObject<UClass*>(nullptr, nullptr, STR("/Script/UMG.TextBlock"));
         if (!tb_class) return false;
@@ -184,42 +222,33 @@ auto tag_row(UObject* row, const std::string* known_host_id = nullptr) -> bool
         force_red(tag);
 
         if (!call_add_child(parent, tag)) return false;
-        if (tags_before == 0)
+        if (info.tag_count == 0)
         {
             StringType host_w{host_id.begin(), host_id.end()};
             log(STR("[MBPId] HIT host={} -> tagged row\n"), host_w);
         }
+        remember_tagged_parent(parent);
+        info = inspect_children(parent, region_widget);
+    }
+    else
+    {
+        remember_tagged_parent(parent);
     }
 
     // 标签紧跟在 region 之后；已就位时不碰容器，只有新建/错位才调整子控件顺序。
-    int32 region_index = -1;
-    int32 tag_index = -1;
-    int32 count = call_get_children_count(parent);
-    const auto locate = [&]() {
-        region_index = -1;
-        tag_index = -1;
-        for (int32 i = 0; i < count; ++i)
-        {
-            UObject* child = call_get_child_at(parent, i);
-            if (child == region_widget) region_index = i;
-            else if (child == tag) tag_index = i;
-        }
-    };
-    locate();
-    if (region_index >= 0 && tag_index == region_index + 1) return true;
+    if (info.region_index >= 0 && info.tag_index == info.region_index + 1) return true;
 
-    if (tag_index != count - 1)
+    if (info.tag_index != info.children - 1)
     {
         if (!call_remove_child(parent, tag)) return false;
         if (!call_add_child(parent, tag)) return false;
-        count = call_get_children_count(parent);
-        locate();
-        if (tag_index != count - 1) return false;
+        info = inspect_children(parent, region_widget);
+        if (info.tag_index != info.children - 1) return false;
     }
-    if (region_index < 0 || count > 10) return true;   // 条件不满足就接受末尾位置
+    if (info.region_index < 0 || info.children > 10) return true;   // 条件不满足就接受末尾位置
 
     std::vector<UObject*> tail;
-    for (int32 i = count - 1; i > region_index; --i)
+    for (int32 i = info.children - 1; i > info.region_index; --i)
     {
         UObject* child = call_get_child_at(parent, i);
         if (!child || child == tag || child == region_widget) continue;
@@ -270,6 +299,7 @@ auto ensure_hook() -> void
 auto scan_rows() -> void
 {
     ensure_hook();
+    prune_tagged_parents();
     refresh_blocklist_if_needed();
 
     std::vector<UObject*> rows;
@@ -337,7 +367,7 @@ auto scan_rows() -> void
         log_text += "\n";
 
         // hook 还没触发时（例如列表已经在屏幕上）也在这里兜底
-        if (tag_row(row, &host_id)) ++tagged;
+        if (tag_row(row, &host_id, blocked ? 1 : 0)) ++tagged;
     }
 
     static std::string last_log;
@@ -352,8 +382,24 @@ auto scan_rows() -> void
         }
     }
 
-    log(STR("[MBPId] rows={} hostIds={} blockedRows={} hooked={} blockedTotal={}\n"),
-        rows.size(), host_ids, tagged, g_hooked, blocked_count());
+    static int32 last_rows = -1;
+    static int last_host_ids = -1;
+    static int last_tagged = -1;
+    static int last_hooked = -1;
+    static std::size_t last_blocked_total = static_cast<std::size_t>(-1);
+    const int32 row_count = static_cast<int32>(rows.size());
+    const std::size_t blocked_total = blocked_count();
+    if (row_count != last_rows || host_ids != last_host_ids || tagged != last_tagged
+        || static_cast<int>(g_hooked) != last_hooked || blocked_total != last_blocked_total)
+    {
+        last_rows = row_count;
+        last_host_ids = host_ids;
+        last_tagged = tagged;
+        last_hooked = static_cast<int>(g_hooked);
+        last_blocked_total = blocked_total;
+        log(STR("[MBPId] rows={} hostIds={} blockedRows={} hooked={} blockedTotal={}\n"),
+            rows.size(), host_ids, tagged, g_hooked, blocked_total);
+    }
 }
 
 } // namespace mbpid

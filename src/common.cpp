@@ -9,6 +9,8 @@ namespace mbpid
 {
 
 // ---------- 路径 ----------
+namespace
+{
 auto mods_directory() -> const std::filesystem::path&
 {
     static const std::filesystem::path dir = [] {
@@ -25,6 +27,7 @@ auto mods_directory() -> const std::filesystem::path&
     }();
     return dir;
 }
+} // namespace
 
 auto data_file(const wchar_t* name) -> std::wstring
 {
@@ -273,70 +276,203 @@ auto slot_padding_left(UObject* slot) -> float
 }
 
 // ---------- UMG 面板工具 ----------
+namespace
+{
+// 这些 helper 位于 2~3 秒一次的扫描和菜单事件路径上。UFunction 只解析一次，
+// 参数/返回值偏移在首次调用时缓存；小参数用栈缓冲，避免每次 ProcessEvent 都做
+// FName/FindProperty 查找和堆分配。
+struct ParamMeta
+{
+    UFunction* fn = nullptr;
+    int32 parms_size = 0;
+    int32 return_offset = -1;
+    int32 return_size = 0;
+
+    auto return_offset_valid(int32 min_size = 1) const -> bool
+    {
+        return return_offset >= 0 && return_size >= min_size
+            && return_offset + return_size <= parms_size;
+    }
+};
+
+auto resolve_param_meta(const TCHAR* fn_path, ParamMeta& meta, const TCHAR* return_name) -> void
+{
+    meta.fn = find_ufunction(fn_path);
+    if (!meta.fn) return;
+    meta.parms_size = meta.fn->GetParmsSize();
+    if (meta.parms_size <= 0 || !return_name) return;
+    if (FProperty* ret = meta.fn->FindProperty(FName(return_name, FNAME_Find)))
+    {
+        meta.return_offset = ret->GetOffset_Internal();
+        meta.return_size = ret->GetSize();
+    }
+}
+
+auto get_parent_meta() -> const ParamMeta&
+{
+    static const ParamMeta meta = [] {
+        ParamMeta value;
+        resolve_param_meta(STR("/Script/UMG.Widget:GetParent"), value, STR("ReturnValue"));
+        return value;
+    }();
+    return meta;
+}
+
+auto children_count_meta() -> const ParamMeta&
+{
+    static const ParamMeta meta = [] {
+        ParamMeta value;
+        resolve_param_meta(STR("/Script/UMG.PanelWidget:GetChildrenCount"), value, STR("ReturnValue"));
+        return value;
+    }();
+    return meta;
+}
+
+struct ChildAtMeta
+{
+    ParamMeta base;
+    int32 index_offset = -1;
+    int32 index_size = 0;
+
+    auto valid() const -> bool
+    {
+        return base.fn && base.parms_size > 0
+            && base.return_offset_valid(static_cast<int32>(sizeof(UObject*)))
+            && index_offset >= 0 && index_size >= static_cast<int32>(sizeof(int32))
+            && index_offset + index_size <= base.parms_size;
+    }
+};
+
+auto child_at_meta() -> const ChildAtMeta&
+{
+    static const ChildAtMeta meta = [] {
+        ChildAtMeta value;
+        resolve_param_meta(STR("/Script/UMG.PanelWidget:GetChildAt"), value.base, STR("ReturnValue"));
+        if (value.base.fn)
+        {
+            if (FProperty* p = value.base.fn->FindProperty(FName(STR("Index"), FNAME_Find)))
+            {
+                value.index_offset = p->GetOffset_Internal();
+                value.index_size = p->GetSize();
+            }
+        }
+        return value;
+    }();
+    return meta;
+}
+
+struct ObjectParamMeta
+{
+    ParamMeta base;
+    int32 param_offset = -1;
+    int32 param_size = 0;
+
+    auto valid() const -> bool
+    {
+        return base.fn && base.parms_size > 0 && param_offset >= 0
+            && param_size >= static_cast<int32>(sizeof(UObject*))
+            && param_offset + param_size <= base.parms_size;
+    }
+};
+
+auto resolve_object_param_meta(const TCHAR* fn_path, const TCHAR* param_name) -> ObjectParamMeta
+{
+    ObjectParamMeta meta;
+    resolve_param_meta(fn_path, meta.base, nullptr);
+    if (meta.base.fn)
+    {
+        if (FProperty* p = meta.base.fn->FindProperty(FName(param_name, FNAME_Find)))
+        {
+            meta.param_offset = p->GetOffset_Internal();
+            meta.param_size = p->GetSize();
+        }
+    }
+    return meta;
+}
+
+auto add_child_meta() -> const ObjectParamMeta&
+{
+    static const ObjectParamMeta meta = resolve_object_param_meta(STR("/Script/UMG.PanelWidget:AddChild"), STR("Content"));
+    return meta;
+}
+
+auto remove_child_meta() -> const ObjectParamMeta&
+{
+    static const ObjectParamMeta meta = resolve_object_param_meta(STR("/Script/UMG.PanelWidget:RemoveChild"), STR("Content"));
+    return meta;
+}
+
+struct VisibilityMeta
+{
+    ParamMeta base;
+    int32 param_offset = -1;
+    int32 param_size = 0;
+};
+
+auto visibility_meta() -> const VisibilityMeta&
+{
+    static const VisibilityMeta meta = [] {
+        VisibilityMeta value;
+        resolve_param_meta(STR("/Script/UMG.Widget:SetVisibility"), value.base, nullptr);
+        if (value.base.fn)
+        {
+            if (FProperty* p = value.base.fn->FindProperty(FName(STR("InVisibility"), FNAME_Find)))
+            {
+                value.param_offset = p->GetOffset_Internal();
+                value.param_size = p->GetSize();
+            }
+        }
+        return value;
+    }();
+    return meta;
+}
+} // namespace
+
 auto call_get_parent(UObject* widget) -> UObject*
 {
-    static UFunction* fn = find_ufunction(STR("/Script/UMG.Widget:GetParent"));
-    if (!fn || !widget) return nullptr;
-
-    const int32 size = fn->GetParmsSize();
-    std::vector<uint8_t> buf(size, 0);
-    widget->ProcessEvent(fn, buf.data());
-
-    FProperty* ret = fn->FindProperty(FName(STR("ReturnValue"), FNAME_Find));
-    if (!ret) return nullptr;
-    return *reinterpret_cast<UObject**>(&buf[ret->GetOffset_Internal()]);
+    const ParamMeta& meta = get_parent_meta();
+    if (!widget || !meta.fn || !meta.return_offset_valid(static_cast<int32>(sizeof(UObject*)))) return nullptr;
+    CallBuffer buf(meta.parms_size);
+    widget->ProcessEvent(meta.fn, buf.data);
+    return *reinterpret_cast<UObject**>(buf.data + meta.return_offset);
 }
 
 auto call_get_children_count(UObject* panel) -> int32
 {
-    static UFunction* fn = find_ufunction(STR("/Script/UMG.PanelWidget:GetChildrenCount"));
-    if (!fn || !panel) return 0;
-    const int32 size = fn->GetParmsSize();
-    std::vector<uint8_t> buf(size, 0);
-    panel->ProcessEvent(fn, buf.data());
-    FProperty* ret = fn->FindProperty(FName(STR("ReturnValue"), FNAME_Find));
-    if (!ret) return 0;
-    return *reinterpret_cast<int32*>(&buf[ret->GetOffset_Internal()]);
+    const ParamMeta& meta = children_count_meta();
+    if (!panel || !meta.fn || !meta.return_offset_valid(static_cast<int32>(sizeof(int32)))) return 0;
+    CallBuffer buf(meta.parms_size);
+    panel->ProcessEvent(meta.fn, buf.data);
+    return *reinterpret_cast<int32*>(buf.data + meta.return_offset);
 }
 
 auto call_get_child_at(UObject* panel, int32 index) -> UObject*
 {
-    static UFunction* fn = find_ufunction(STR("/Script/UMG.PanelWidget:GetChildAt"));
-    if (!fn || !panel) return nullptr;
-    const int32 size = fn->GetParmsSize();
-    std::vector<uint8_t> buf(size, 0);
-    FProperty* pIndex = fn->FindProperty(FName(STR("Index"), FNAME_Find));
-    if (!pIndex) return nullptr;
-    *reinterpret_cast<int32*>(&buf[pIndex->GetOffset_Internal()]) = index;
-    panel->ProcessEvent(fn, buf.data());
-    FProperty* ret = fn->FindProperty(FName(STR("ReturnValue"), FNAME_Find));
-    if (!ret) return nullptr;
-    return *reinterpret_cast<UObject**>(&buf[ret->GetOffset_Internal()]);
+    const ChildAtMeta& meta = child_at_meta();
+    if (!panel || !meta.valid()) return nullptr;
+    CallBuffer buf(meta.base.parms_size);
+    *reinterpret_cast<int32*>(buf.data + meta.index_offset) = index;
+    panel->ProcessEvent(meta.base.fn, buf.data);
+    return *reinterpret_cast<UObject**>(buf.data + meta.base.return_offset);
 }
 
 auto call_add_child(UObject* panel, UObject* child) -> bool
 {
-    static UFunction* fn = find_ufunction(STR("/Script/UMG.PanelWidget:AddChild"));
-    if (!fn || !panel || !child) return false;
-    const int32 size = fn->GetParmsSize();
-    std::vector<uint8_t> buf(size, 0);
-    FProperty* content = fn->FindProperty(FName(STR("Content"), FNAME_Find));
-    if (!content) return false;
-    *reinterpret_cast<UObject**>(&buf[content->GetOffset_Internal()]) = child;
-    panel->ProcessEvent(fn, buf.data());
+    const ObjectParamMeta& meta = add_child_meta();
+    if (!panel || !child || !meta.valid()) return false;
+    CallBuffer buf(meta.base.parms_size);
+    *reinterpret_cast<UObject**>(buf.data + meta.param_offset) = child;
+    panel->ProcessEvent(meta.base.fn, buf.data);
     return true;
 }
 
 auto call_remove_child(UObject* panel, UObject* child) -> bool
 {
-    static UFunction* fn = find_ufunction(STR("/Script/UMG.PanelWidget:RemoveChild"));
-    if (!fn || !panel || !child) return false;
-    const int32 size = fn->GetParmsSize();
-    std::vector<uint8_t> buf(size, 0);
-    FProperty* content = fn->FindProperty(FName(STR("Content"), FNAME_Find));
-    if (!content) return false;
-    *reinterpret_cast<UObject**>(&buf[content->GetOffset_Internal()]) = child;
-    panel->ProcessEvent(fn, buf.data());
+    const ObjectParamMeta& meta = remove_child_meta();
+    if (!panel || !child || !meta.valid()) return false;
+    CallBuffer buf(meta.base.parms_size);
+    *reinterpret_cast<UObject**>(buf.data + meta.param_offset) = child;
+    panel->ProcessEvent(meta.base.fn, buf.data);
     return true;
 }
 
@@ -359,15 +495,14 @@ auto set_widget_visibility(UObject* widget, uint8 visibility) -> bool
         if (value) *value = visibility;
     }
 
-    static UFunction* fn = find_ufunction(STR("/Script/UMG.Widget:SetVisibility"));
-    if (!fn) return prop != nullptr;
+    const VisibilityMeta& meta = visibility_meta();
+    if (!meta.base.fn) return prop != nullptr;
+    if (meta.param_offset < 0 || meta.param_size < static_cast<int32>(sizeof(uint8))
+        || meta.param_offset + meta.param_size > meta.base.parms_size) return prop != nullptr;
 
-    const int32 size = fn->GetParmsSize();
-    std::vector<uint8_t> buf(size, 0);
-    FProperty* p = fn->FindProperty(FName(STR("InVisibility"), FNAME_Find));
-    if (!p) return prop != nullptr;
-    *reinterpret_cast<uint8*>(&buf[p->GetOffset_Internal()]) = visibility;
-    widget->ProcessEvent(fn, buf.data());
+    CallBuffer buf(meta.base.parms_size);
+    *reinterpret_cast<uint8*>(buf.data + meta.param_offset) = visibility;
+    widget->ProcessEvent(meta.base.fn, buf.data);
     return true;
 }
 
@@ -399,14 +534,6 @@ auto find_widget_in_tree(UObject* widget, const TCHAR* target, int depth) -> UOb
         }
     }
     return nullptr;
-}
-
-auto is_under_server_list(UObject* entry) -> bool
-{
-    if (!entry) return false;
-    const StringType path = entry->GetPathName();
-    return path.find(STR("ServerList")) != StringType::npos
-        || path.find(STR("ITM_ServerList")) != StringType::npos;
 }
 
 } // namespace mbpid

@@ -21,6 +21,7 @@ placement=bottomleft
 #
 # Position relative to the built-in origin in Slate design units (resolution/DPI independent).
 # 0,0 is the default position; positive offset_x moves right, positive offset_y moves down.
+# Legal range for each offset is -4096..4096; out-of-range or NaN values fall back to 0.
 offset_x=0
 offset_y=0
 #

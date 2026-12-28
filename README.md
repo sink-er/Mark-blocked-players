@@ -99,7 +99,7 @@ RE-UE4SS 使用 CMake `FetchContent` 拉取部分第三方依赖，首次配置�
 
 | 模块 | 职责 |
 |---|---|
-| `src/dllmain.cpp` | 只做装配 + 游戏线程调度：3 秒玩家/服务器扫描，2 秒红名扫描，200ms 卡片/弹窗队列与 hook 补装，15 秒性能日志 |
+| `src/dllmain.cpp` | 只做装配 + 游戏线程调度：3 秒玩家/服务器扫描，2 秒红名扫描，200ms 卡片/上局状态轮询与 hook 补装（点击由切角按钮 hook 即时分发），60 秒性能日志（含 `card` / `lastMatch` 分项） |
 | `src/common` | 路径推导、UTF-8/UTF-16 字符串转换、日志、UObject 弱引用安全访问、UMG 反射小工具 |
 | `src/blocklist` | Steam 屏蔽/忽略名单：实时枚举 + `ignored.txt` 兜底 + 2 秒节流 + 本地 SteamID64 缓存 |
 | `src/ui_strings` | 读取 `GameUserSettings.ini`，提供 17 种语言的服务器标签、按钮、上局窗口标题/房主/等级/职业文案 |
@@ -107,7 +107,7 @@ RE-UE4SS 使用 CMake `FetchContent` 拉取部分第三方依赖，首次配置�
 | `src/names` | 三处名字控件的红名 / 恢复原色 → `data/names.txt` |
 | `src/server_list` | 服务器列表行房主解析与 `[已屏蔽玩家]` 标签维护 → `data/rows.txt` |
 | `src/card_panel` | ESC 玩家列表卡片「主页」按钮（事件驱动 + 200ms 游戏线程落地）；解析 `profile_button.txt` |
-| `src/profile_legacy` | 现行按钮 / URL 公共工具（`create_profile_button`、`set_profile_button_text`、`set_cutcorner_button_text`、`open_steam_profile_overlay`、`launch_url` 等），由 `card_panel` 与 `last_match` 复用 |
+| `src/profile_common` | 公共按钮 / URL / UMG 反射 / 切角按钮点击分发工具（原 `profile_legacy`，旧轮询实现早已清理），由 `card_panel` 与 `last_match` 复用 |
 | `src/last_match` | 「上局玩家信息」：任务生命周期记录、`last_match_saved.txt` / `last_match_live.txt` 持久化、ESC 顶栏入口按钮、玩家列表弹窗与点击处理 |
 
 把本仓库和 `RE-UE4SS` 放在同一级目录即可；也可以在配置时通过 `UE4SS_SOURCE_DIR` 指向任意位置的 RE-UE4SS。
@@ -185,7 +185,7 @@ add_subdirectory("MBPId")
 6. 启动游戏，检查 `...\ue4ss\UE4SS.log`：
 
    ```text
-   [MBPId] constructed v0.2 (game-thread updates)
+   [MBPId] constructed v0.2.1 (game-thread updates)
    [MBPId] UI language: [已屏蔽玩家] / 主页
    [MBPId] game-thread hook: EngineTick
    [MBPId] blocklist loaded: 154 ids (source=steam)
@@ -203,8 +203,8 @@ add_subdirectory("MBPId")
 | ----------- | ------------ | --------------------------------------------- |
 | `action`    | `overlay`    | `overlay` 游戏内资料 / Steam 叠加界面；`browser` 系统浏览器打开 Steam 社区主页；`both` 两者都尝试 |
 | `placement` | `bottomleft` | `bottomleft` 头像下方 / `infobox` 弹药血量下方 / `ranks` 名字职业行右端 / `canvas` 名字行下方 |
-| `offset_x`  | `0`          | 相对该放置方式内置原点的 Slate 设计单位偏移，正数向右；默认 0 即当前默认位置 |
-| `offset_y`  | `0`          | 相对该放置方式内置原点的 Slate 设计单位偏移，正数向下；默认 0 即当前默认位置 |
+| `offset_x`  | `0`          | 相对该放置方式内置原点的 Slate 设计单位偏移，正数向右；默认 0 即当前默认位置；合法范围 `-4096` 到 `4096`，越界/NaN 回退 `0` |
+| `offset_y`  | `0`          | 相对该放置方式内置原点的 Slate 设计单位偏移，正数向下；默认 0 即当前默认位置；合法范围 `-4096` 到 `4096`，越界/NaN 回退 `0` |
 | `font`      | `12`         | 按钮字号（6–20，越界回退 12） |
 | `width`     | `50`         | 最小宽度（0–240，越界回退 50）；`0` 表示按文字自适应 |
 | `height`    | `20`         | 按钮高度（12–40，越界回退 20） |

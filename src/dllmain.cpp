@@ -11,7 +11,7 @@
 //   names           房内被屏蔽玩家红名（三处名字控件）
 //   server_list     服务器列表 [已屏蔽玩家] 标签
 //   card_panel      ESC 玩家列表「主页」按钮（事件驱动，现行）
-//   profile_legacy  按钮/URL 公共工具（旧轮询实现已清理，工具仍被 card_panel 复用）
+//   profile_common  按钮/URL/UMG 反射公共工具与点击分发（card_panel / last_match 复用）
 //
 // 线程模型：UE4SS 的 on_update() 跑在它自己的事件循环线程，不是游戏线程。
 // 所有 UObject/UMG 操作都只在 EngineTick post 回调（游戏线程）里做。
@@ -46,8 +46,8 @@ static auto run_game_thread_update() -> void
     static auto last_names = clock::now() - std::chrono::seconds(4);
     static auto last_profiles = clock::now() - std::chrono::seconds(1);
     static auto perf_last = clock::now();
-    static double perf_dump = 0.0, perf_scan = 0.0, perf_names = 0.0, perf_profiles = 0.0;
-    static int perf_dump_n = 0, perf_scan_n = 0, perf_names_n = 0, perf_profiles_n = 0;
+    static double perf_dump = 0.0, perf_scan = 0.0, perf_names = 0.0, perf_card = 0.0, perf_lastmatch = 0.0;
+    static int perf_dump_n = 0, perf_scan_n = 0, perf_names_n = 0, perf_card_n = 0, perf_lastmatch_n = 0;
     auto now = clock::now();
 
     auto elapsed_ms = [](clock::time_point a, clock::time_point b) {
@@ -82,28 +82,42 @@ static auto run_game_thread_update() -> void
         ++perf_names_n;
     }
 
-    // 200ms 只做「补装 hook + 队列落地」；稳态没有 FindAllOf，开销 ≈ 0。
+    // 200ms：卡片位图/队列落地 + 上局状态的轻量轮询；两者分别计时便于定位。
     if (std::chrono::duration_cast<std::chrono::milliseconds>(now - last_profiles).count() >= 200)
     {
         last_profiles = now;
         auto t0 = clock::now();
         try { card_panel_pump(); } catch (...) {}
-        try { last_match_pump(); } catch (...) {}
         auto t1 = clock::now();
-        perf_profiles += elapsed_ms(t0, t1);
-        ++perf_profiles_n;
+        perf_card += elapsed_ms(t0, t1);
+        ++perf_card_n;
+        t0 = clock::now();
+        try { last_match_pump(); } catch (...) {}
+        t1 = clock::now();
+        perf_lastmatch += elapsed_ms(t0, t1);
+        ++perf_lastmatch_n;
     }
 
-    if (std::chrono::duration_cast<std::chrono::milliseconds>(now - perf_last).count() >= 15000)
+    if (std::chrono::duration_cast<std::chrono::milliseconds>(now - perf_last).count() >= 60000)
     {
         perf_last = now;
         auto avg = [](double total, int count) { return count > 0 ? total / count : 0.0; };
-        log(STR("[MBPId] perf avg dump={:.3f}ms scanRows={:.3f}ms names={:.3f}ms profiles={:.3f}ms\n"),
+        log(STR("[MBPId] perf avg dump={:.3f}ms scanRows={:.3f}ms names={:.3f}ms profiles={:.3f}ms card={:.3f}ms lastMatch={:.3f}ms\n"),
             avg(perf_dump, perf_dump_n), avg(perf_scan, perf_scan_n),
-            avg(perf_names, perf_names_n), avg(perf_profiles, perf_profiles_n));
-        perf_dump = perf_scan = perf_names = perf_profiles = 0.0;
-        perf_dump_n = perf_scan_n = perf_names_n = perf_profiles_n = 0;
+            avg(perf_names, perf_names_n), avg(perf_card + perf_lastmatch, perf_card_n),
+            avg(perf_card, perf_card_n), avg(perf_lastmatch, perf_lastmatch_n));
+        perf_dump = perf_scan = perf_names = perf_card = perf_lastmatch = 0.0;
+        perf_dump_n = perf_scan_n = perf_names_n = perf_card_n = perf_lastmatch_n = 0;
     }
+}
+
+static auto make_hook_options(const TCHAR* hook_name) -> Hook::FCallbackOptions
+{
+    Hook::FCallbackOptions options{};
+    options.bReadonly = true;
+    options.OwnerModName = STR("MBPId");
+    options.HookName = hook_name;
+    return options;
 }
 
 static auto try_register_game_thread_hook() -> void
@@ -114,7 +128,9 @@ static auto try_register_game_thread_hook() -> void
     {
         if (UE4SSRuntime::IsEngineTickAvailable())
         {
-            Hook::RegisterEngineTickPostCallback([](UEngine*, float) { run_game_thread_update(); });
+            Hook::RegisterEngineTickPostCallback(
+                [](Hook::TCallbackIterationData<void>&, UEngine*, float, bool) { run_game_thread_update(); },
+                make_hook_options(STR("EngineTickPost")));
             g_game_thread_hook_ready = true;
             log(STR("[MBPId] game-thread hook: EngineTick\n"));
             return;
@@ -124,7 +140,9 @@ static auto try_register_game_thread_hook() -> void
 
     try
     {
-        Hook::RegisterGameViewportClientTickPostCallback([](UGameViewportClient*, float) { run_game_thread_update(); });
+        Hook::RegisterGameViewportClientTickPostCallback(
+            [](Hook::TCallbackIterationData<void>&, UGameViewportClient*, float) { run_game_thread_update(); },
+            make_hook_options(STR("ViewportTickPost")));
         g_game_thread_hook_ready = true;
         log(STR("[MBPId] game-thread hook: GameViewportClientTick\n"));
         return;
@@ -135,7 +153,9 @@ static auto try_register_game_thread_hook() -> void
     {
         if (UE4SSRuntime::IsProcessEventAvailable())
         {
-            Hook::RegisterProcessEventPostCallback([](UObject*, UFunction*, void*) { run_game_thread_update(); });
+            Hook::RegisterProcessEventPostCallback(
+                [](Hook::TCallbackIterationData<void>&, UObject*, UFunction*, void*) { run_game_thread_update(); },
+                make_hook_options(STR("ProcessEventPost")));
             g_game_thread_hook_ready = true;
             log(STR("[MBPId] game-thread hook: ProcessEvent\n"));
             return;
@@ -156,12 +176,12 @@ public:
     MBPIdMod() : CppUserModBase()
     {
         ModName        = STR("MBPId");
-        ModVersion     = STR("0.2");
+        ModVersion     = STR("0.2.1");
         ModDescription = STR("Server list tag + blocked name color + profile button + last match players (live Steam blocklist)");
         ModAuthors     = STR("local");
         try { card_panel_init(); } catch (...) {}
         try { last_match_init(); } catch (...) {}
-        log(STR("[MBPId] constructed v0.2 (game-thread updates)\n"));
+        log(STR("[MBPId] constructed v0.2.1 (game-thread updates)\n"));
         log(STR("[MBPId] UI language: {} / {}\n"),
             ui_strings().blocked_tag, ui_strings().profile_button);
     }

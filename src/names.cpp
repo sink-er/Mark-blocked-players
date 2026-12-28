@@ -28,8 +28,14 @@ const NameLabelTarget kNameLabelTargets[] = {
     { STR("ITEM_SpaceRig_TeamMember_C"),  STR("TXT_PlayerName") },
 };
 
-// TextBlock 指针 -> 改色前的 RGBA；只在命中时记录，未命中时恢复。
-std::unordered_map<UObject*, std::array<float, 4>> g_name_original_colors;
+// TextBlock 指针 -> 改色前的 RGBA + 所属对象弱引用；只在命中时记录，未命中时恢复。
+// 弱引用用于识别 UObject 地址被回收复用的情况，避免把旧控件的原色写回新控件。
+struct NameOriginalColor
+{
+    FWeakObjectPtr owner;
+    std::array<float, 4> color{};
+};
+std::unordered_map<UObject*, NameOriginalColor> g_name_original_colors;
 
 // 存在 test_all_names.txt 时，把所有找到的名字都涂红（只用于检查样式）。
 auto test_all_names_enabled() -> bool
@@ -105,7 +111,14 @@ auto apply_name_color(UObject* widget, UObject* text_block, bool test_all,
 
     const std::string id = !out_ps_id.empty() ? out_ps_id : out_lookup_id;
     const bool blocked = test_all || is_blocked(id);
-    const auto original_it = g_name_original_colors.find(text_block);
+    auto original_it = g_name_original_colors.find(text_block);
+    if (original_it != g_name_original_colors.end()
+        && original_it->second.owner.Get() != text_block)
+    {
+        // 地址被新控件复用：旧记录不能套用到新控件上。
+        g_name_original_colors.erase(original_it);
+        original_it = g_name_original_colors.end();
+    }
     if (blocked)
     {
         if (original_it == g_name_original_colors.end())
@@ -113,14 +126,15 @@ auto apply_name_color(UObject* widget, UObject* text_block, bool test_all,
             std::array<float, 4> original{};
             if (read_text_block_color(text_block, original))
             {
-                g_name_original_colors.emplace(text_block, original);
+                g_name_original_colors.emplace(
+                    text_block, NameOriginalColor{ FWeakObjectPtr(text_block), original });
             }
         }
         write_text_block_color(text_block, 1.0f, 0.15f, 0.15f, 1.0f);
     }
     else if (original_it != g_name_original_colors.end())
     {
-        const auto original = original_it->second;
+        const auto original = original_it->second.color;
         g_name_original_colors.erase(original_it);
         write_text_block_color(text_block, original[0], original[1], original[2], original[3]);
     }
@@ -139,6 +153,15 @@ auto update_blocked_name_colors() -> void
     int labels = 0;
     int blocked_names = 0;
 
+    // 清理已销毁控件的残留记录（正常未命中恢复时当场 erase，这里兜底销毁场景）。
+    for (auto it = g_name_original_colors.begin(); it != g_name_original_colors.end();)
+    {
+        if (it->second.owner.Get() != it->first) it = g_name_original_colors.erase(it);
+        else ++it;
+    }
+
+    // 按三个精确类名分别扫描。实测一次 UserWidget 基类扫描会返回大量无关控件并重复过滤，
+    // 红名扫描均值从约 10ms 劣化到约 30ms，因此保留旧版按精确类名扫描的方式。
     for (const auto& target : kNameLabelTargets)
     {
         std::vector<UObject*> widgets;

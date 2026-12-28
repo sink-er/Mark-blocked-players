@@ -5,7 +5,7 @@
 #include "card_panel.hpp"
 
 #include "players.hpp"
-#include "profile_legacy.hpp"
+#include "profile_common.hpp"
 #include "ui_strings.hpp"
 
 #include <fstream>
@@ -18,7 +18,6 @@ namespace
 
 const TCHAR* kCardClassPath   = STR("/Game/UI/Menu_Tab/HUD_TabPlayerListEntry_InteractableV2.HUD_TabPlayerListEntry_InteractableV2_C");
 const TCHAR* kListClassPath   = STR("/Game/UI/Menu_Tab/HUD_TabPlayerList_InteractableV2.HUD_TabPlayerList_InteractableV2_C");
-const TCHAR* kOpenProfilePath = STR("/Script/FSD.FSDUserWidget:OpenProfile");
 const TCHAR* kButtonClassPath = STR("/Game/UI/Art/WidgetParts/Basic_ButtonCutCorner.Basic_ButtonCutCorner_C");
 
 // 跨帧保存 UObject 时一律用弱引用：ESC 列表会在关菜单/切图/退出时销毁卡片，
@@ -37,13 +36,17 @@ std::mutex g_card_mutex;
 std::mutex g_card_diag_mutex;
 std::unordered_set<std::string> g_card_diag_seen;
 std::vector<CardWeakRef> g_card_queue;
-std::unordered_map<UObject*, CardWeakRef> g_card_by_button; // 我们的按钮 → 卡片
+struct CardButtonLink
+{
+    FWeakObjectPtr button;
+    CardWeakRef card;
+};
+std::unordered_map<UObject*, CardButtonLink> g_card_by_button; // 我们的按钮 → 卡片
 CardWeakRef g_card_list;
 bool g_card_scan_pending = false;
 bool g_card_hook_card = false;
 bool g_card_hook_list_construct = false;
 bool g_card_hook_list_add = false;
-bool g_card_hook_click = false;
 bool g_card_warned_path = false;
 bool g_card_warned_list_path = false;
 int g_cards_created = 0;
@@ -53,12 +56,13 @@ int g_cards_created = 0;
 constexpr float kProfileOriginX = 20.0f;
 constexpr float kProfileOriginY = 5.0f;
 
-// 可通过 data/profile_button.txt 热改，不用重新编译
+// 启动时读取 data/profile_button.txt；改文件后重启游戏生效，不用重新编译
 // 默认值 = 游戏自己按钮（重生/静音/资料）在资产里的取值：FontSize=12、Width(minimum)=50、Height=20
 std::string g_card_placement = "bottomleft"; // bottomleft | infobox | ranks | canvas
 std::string g_card_action = "overlay";       // overlay | browser | both
 float g_card_offset_x = 0.0f;                // 相对原点的微调（设计单位，正数=向右）
 float g_card_offset_y = 0.0f;                // 相对原点微调（正数=向下）
+constexpr float kProfileOffsetLimit = 4096.0f;
 int g_card_font = 12;
 float g_card_height = 20.0f;
 float g_card_width = 50.0f;
@@ -84,7 +88,7 @@ auto mbp_card_diag_reset() -> void
     g_card_diag_seen.clear();
     std::ofstream out(data_file(L"profile_diag.txt"), std::ios::binary | std::ios::trunc);
     if (!out.is_open()) return;
-    out << "# MBPId v0.2 profile button diag\n";
+    out << "# MBPId v0.2.1 profile button diag\n";
 }
 
 // 同一类失败只记一条，避免每次 PreConstruct/扫描刷盘
@@ -133,8 +137,13 @@ auto mbp_card_load_config() -> void
     if (g_card_action != "overlay" && g_card_action != "browser" && g_card_action != "both")
         g_card_action = "overlay";
     if (g_card_font < 6 || g_card_font > 20) g_card_font = 12;
-    if (g_card_height < 12.0f || g_card_height > 40.0f) g_card_height = 20.0f;
-    if (g_card_width < 0.0f || g_card_width > 240.0f) g_card_width = 50.0f;
+    // 统一用取反区间判断，NaN 也会回退默认值。
+    if (!(g_card_height >= 12.0f && g_card_height <= 40.0f)) g_card_height = 20.0f;
+    if (!(g_card_width >= 0.0f && g_card_width <= 240.0f)) g_card_width = 50.0f;
+    if (!(g_card_offset_x >= -kProfileOffsetLimit && g_card_offset_x <= kProfileOffsetLimit))
+        g_card_offset_x = 0.0f;
+    if (!(g_card_offset_y >= -kProfileOffsetLimit && g_card_offset_y <= kProfileOffsetLimit))
+        g_card_offset_y = 0.0f;
     // 写法同时挡住 NaN / 无穷大；越界或非法值回退到 0（即默认位置）。
     if (!(g_last_match_offset_x >= -kLastMatchOffsetLimit && g_last_match_offset_x <= kLastMatchOffsetLimit))
         g_last_match_offset_x = 0.0f;
@@ -188,66 +197,6 @@ auto on_card_list_add_player_post(UnrealScriptFunctionCallableContext& ctx, void
     catch (...) {}
 }
 
-// ---------------- 反射小工具 ----------------
-auto mbp_card_call_bool(UObject* obj, const TCHAR* fn_path, const TCHAR* param, bool value) -> bool
-{
-    if (!obj) return false;
-    UFunction* fn = find_ufunction(fn_path);
-    if (!fn) return false;
-    const int32 size = fn->GetParmsSize();
-    if (size <= 0) return false;
-    std::vector<uint8_t> buf(static_cast<size_t>(size), 0);
-    FProperty* p = fn->FindProperty(FName(param, FNAME_Find));
-    if (!p) return false;
-    const int32 offset = p->GetOffset_Internal();
-    if (p->GetSize() < static_cast<int32>(sizeof(bool))
-        || offset < 0 || offset + static_cast<int32>(sizeof(bool)) > size) return false;
-    *reinterpret_cast<bool*>(&buf[static_cast<size_t>(offset)]) = value;
-    obj->ProcessEvent(fn, buf.data());
-    return true;
-}
-
-// 把 N 个 float 写进 struct 参数（FVector2D=2、FAnchors=4）
-auto mbp_card_call_floats(UObject* obj, const TCHAR* fn_path, const TCHAR* param,
-    const float* values, int count) -> bool
-{
-    if (!obj || count <= 0) return false;
-    UFunction* fn = find_ufunction(fn_path);
-    if (!fn) return false;
-    const int32 size = fn->GetParmsSize();
-    if (size <= 0) return false;
-    std::vector<uint8_t> buf(static_cast<size_t>(size), 0);
-    FProperty* p = fn->FindProperty(FName(param, FNAME_Find));
-    if (!p) return false;
-    if (p->GetSize() < static_cast<int32>(static_cast<size_t>(count) * sizeof(float))) return false;
-    void* dst = p->ContainerPtrToValuePtr<void>(buf.data());
-    if (!dst) return false;
-    auto* target = reinterpret_cast<float*>(dst);
-    for (int i = 0; i < count; ++i) target[i] = values[i];
-    obj->ProcessEvent(fn, buf.data());
-    return true;
-}
-
-// 直接调用 USizeBox 的 Set*（这些会刷新 Slate，单纯写 UPROPERTY 不一定生效）
-auto mbp_card_sizebox_call(UObject* sizer, const TCHAR* func, const TCHAR* param, float value) -> bool
-{
-    if (!sizer) return false;
-    StringType path = STR("/Script/UMG.SizeBox:");
-    path += func;
-    UFunction* fn = find_ufunction(path.c_str());
-    if (!fn) return false;
-    const int32 size = fn->GetParmsSize();
-    if (size <= 0) return false;
-    std::vector<uint8_t> buf(static_cast<size_t>(size), 0);
-    FProperty* p = fn->FindProperty(FName(param, FNAME_Find));
-    if (!p) return false;
-    *reinterpret_cast<float*>(&buf[p->GetOffset_Internal()]) = value;
-    sizer->ProcessEvent(fn, buf.data());
-    return true;
-}
-
-auto mbp_card_set_font(UObject* button, UClass* button_class, int font_size) -> void;
-
 // 让新按钮长得和卡片上游戏自己的按钮（重生/静音/资料）一样。
 // 关键：Basic_ButtonCutCorner_C 的外观由 BP 变量决定——CDO 是 FontSize=16、
 // Width(minimum)=200、Height=33（所以默认创建出来又宽又大）；
@@ -266,18 +215,12 @@ auto mbp_card_apply_look(UObject* button, UObject* reference, UClass* button_cls
     mbp_card_diag(copied ? "look: copied Width(minimum)/Height from reference button"
                          : "look: reference button props not copied");
 
-    if (g_card_width >= 0.0f) set_float_prop(button, STR("Width (minimum)"), g_card_width);
-    if (g_card_height > 0.0f) set_float_prop(button, STR("Height"), g_card_height);
-    mbp_card_set_font(button, button_cls, g_card_font);
+    // 配置校验后 width/height 恒为合法有限值，这里不再重复兜底。
+    set_float_prop(button, STR("Width (minimum)"), g_card_width);
+    set_float_prop(button, STR("Height"), g_card_height);
+    set_button_font_size(button, button_cls, g_card_font);
 
-    StringType path = button_cls->GetPathName();
-    path += STR(":Update Look");
-    if (UFunction* fn = find_ufunction(path.c_str()))
-    {
-        std::vector<uint8_t> buf(static_cast<size_t>(fn->GetParmsSize()), 0);
-        button->ProcessEvent(fn, buf.data());
-    }
-    else
+    if (!update_button_look(button, button_cls))
     {
         mbp_card_diag_once("look: Update Look not found");
     }
@@ -291,74 +234,24 @@ auto mbp_card_apply_look(UObject* button, UObject* reference, UClass* button_cls
         return;
     }
 
-    const float want_w = g_card_width >= 0.0f ? g_card_width : 50.0f;
-    const float want_h = g_card_height > 0.0f ? g_card_height : 20.0f;
+    const float want_w = g_card_width;
+    const float want_h = g_card_height;
 
     float min_w = -1.0f, height_override = -1.0f;
     const bool has_min_w = get_float_prop(sizer, STR("MinDesiredWidth"), min_w);
     const bool has_h = get_float_prop(sizer, STR("HeightOverride"), height_override);
 
     if (!has_min_w || min_w > want_w + 1.0f)
-        mbp_card_sizebox_call(sizer, STR("SetMinDesiredWidth"), STR("InMinDesiredWidth"), want_w);
+        sizebox_call(sizer, STR("SetMinDesiredWidth"), STR("InMinDesiredWidth"), want_w);
     if (!has_h || height_override > want_h + 1.0f)
-        mbp_card_sizebox_call(sizer, STR("SetHeightOverride"), STR("InHeightOverride"), want_h);
-    mbp_card_sizebox_call(sizer, STR("SetMinDesiredHeight"), STR("InMinDesiredHeight"), 0.0f);
+        sizebox_call(sizer, STR("SetHeightOverride"), STR("InHeightOverride"), want_h);
+    sizebox_call(sizer, STR("SetMinDesiredHeight"), STR("InMinDesiredHeight"), 0.0f);
 
     float final_min_w = -1.0f, final_h = -1.0f;
     get_float_prop(sizer, STR("MinDesiredWidth"), final_min_w);
     get_float_prop(sizer, STR("HeightOverride"), final_h);
     mbp_card_diag("look: sizer MinDesiredWidth=" + std::to_string(final_min_w)
         + " HeightOverride=" + std::to_string(final_h));
-}
-
-auto mbp_card_set_font(UObject* button, UClass* button_class, int font_size) -> void
-{
-    if (!button || !button_class) return;
-    StringType path = button_class->GetPathName();
-    path += STR(":SetFontSize");
-    UFunction* fn = find_ufunction(path.c_str());
-    if (!fn)
-    {
-        mbp_card_diag("font: SetFontSize not found");
-        return;
-    }
-    const int32 size = fn->GetParmsSize();
-    if (size <= 0) return;
-    std::vector<uint8_t> buf(static_cast<size_t>(size), 0);
-    FProperty* p = fn->FindProperty(FName(STR("FontSize"), FNAME_Find));
-    if (!p) p = fn->FindProperty(FName(STR("InFontSize"), FNAME_Find));
-    if (!p) return;
-    *reinterpret_cast<int32*>(&buf[p->GetOffset_Internal()]) = font_size;
-    button->ProcessEvent(fn, buf.data());
-}
-
-auto mbp_card_pad_slot(UObject* button) -> void
-{
-    UObject* slot = get_object_prop(button, STR("Slot"));
-    if (!slot) return;
-    UClass* slot_cls = slot->GetClassPrivate();
-    if (!slot_cls) return;
-
-    StringType path = STR("/Script/UMG.");
-    path += slot_cls->GetName();
-    path += STR(":SetPadding");
-    UFunction* fn = find_ufunction(path.c_str());
-    if (!fn) return;
-
-    const int32 size = fn->GetParmsSize();
-    if (size <= 0) return;
-    std::vector<uint8_t> buf(static_cast<size_t>(size), 0);
-    FProperty* p = fn->FindProperty(FName(STR("InPadding"), FNAME_Find));
-    if (!p) p = fn->FindProperty(FName(STR("Padding"), FNAME_Find));
-    if (!p) return;
-    void* dst = p->ContainerPtrToValuePtr<void>(buf.data());
-    if (!dst) return;
-    auto* margin = reinterpret_cast<float*>(dst); // FMargin: Left/Top/Right/Bottom
-    margin[0] = 0.0f;
-    margin[1] = 2.0f;
-    margin[2] = 0.0f;
-    margin[3] = 0.0f;
-    slot->ProcessEvent(fn, buf.data());
 }
 
 // ---------- 画布定位 ----------
@@ -369,29 +262,13 @@ auto mbp_card_pad_slot(UObject* button) -> void
 auto mbp_card_add_to_canvas(UObject* canvas, UObject* button, bool bottom_left) -> bool
 {
     if (!canvas || !button) return false;
-    UFunction* fn = find_ufunction(STR("/Script/UMG.CanvasPanel:AddChildToCanvas"));
-    if (!fn)
-    {
-        mbp_card_diag("canvas: AddChildToCanvas not found");
-        return false;
-    }
-    const int32 size = fn->GetParmsSize();
-    if (size <= 0) return false;
-    std::vector<uint8_t> buf(static_cast<size_t>(size), 0);
-    FProperty* content = fn->FindProperty(FName(STR("Content"), FNAME_Find));
-    FProperty* ret = fn->FindProperty(FName(STR("ReturnValue"), FNAME_Find));
-    if (!content || !ret) return false;
-
-    *reinterpret_cast<UObject**>(&buf[content->GetOffset_Internal()]) = button;
-    canvas->ProcessEvent(fn, buf.data());
-    UObject* slot = *reinterpret_cast<UObject**>(&buf[ret->GetOffset_Internal()]);
+    // ZOrder=40：画在卡片内容之上。
+    UObject* slot = add_widget_to_canvas(canvas, button, 40);
     if (!slot)
     {
         mbp_card_diag("canvas: AddChildToCanvas returned null slot");
         return false;
     }
-
-    mbp_card_call_bool(slot, STR("/Script/UMG.CanvasPanelSlot:SetAutoSize"), STR("InbAutoSize"), true);
 
     if (bottom_left)
     {
@@ -402,29 +279,14 @@ auto mbp_card_add_to_canvas(UObject* canvas, UObject* button, bool bottom_left) 
         const float anchors[4] = { 0.0f, 1.0f, 0.0f, 1.0f };
         const float align[2]   = { 0.5f, 1.0f };
         const float pos[2]     = { placeholder_x, placeholder_y };
-        mbp_card_call_floats(slot, STR("/Script/UMG.CanvasPanelSlot:SetAnchors"), STR("InAnchors"), anchors, 4);
-        mbp_card_call_floats(slot, STR("/Script/UMG.CanvasPanelSlot:SetAlignment"), STR("InAlignment"), align, 2);
-        mbp_card_call_floats(slot, STR("/Script/UMG.CanvasPanelSlot:SetPosition"), STR("InPosition"), pos, 2);
+        set_canvas_slot_layout(slot, anchors, align, pos);
     }
     else
     {
         const float anchors[4] = { 0.0f, 0.5f, 0.0f, 0.5f };  // 左侧居中
         const float align[2]   = { 0.0f, 0.5f };
         const float pos[2]     = { kProfileOriginX + g_card_offset_x, kProfileOriginY + g_card_offset_y };
-        mbp_card_call_floats(slot, STR("/Script/UMG.CanvasPanelSlot:SetAnchors"), STR("InAnchors"), anchors, 4);
-        mbp_card_call_floats(slot, STR("/Script/UMG.CanvasPanelSlot:SetAlignment"), STR("InAlignment"), align, 2);
-        mbp_card_call_floats(slot, STR("/Script/UMG.CanvasPanelSlot:SetPosition"), STR("InPosition"), pos, 2);
-    }
-
-    // 画在卡片内容之上
-    if (UFunction* z = find_ufunction(STR("/Script/UMG.CanvasPanelSlot:SetZOrder")))
-    {
-        std::vector<uint8_t> zbuf(static_cast<size_t>(z->GetParmsSize()), 0);
-        if (FProperty* zp = z->FindProperty(FName(STR("InZOrder"), FNAME_Find)))
-        {
-            *reinterpret_cast<int32*>(&zbuf[zp->GetOffset_Internal()]) = 40;
-            slot->ProcessEvent(z, zbuf.data());
-        }
+        set_canvas_slot_layout(slot, anchors, align, pos);
     }
     return true;
 }
@@ -439,8 +301,8 @@ struct PendingPos
 
 std::vector<PendingPos> g_card_pending_pos;
 
-// UWidget::GetDesiredSize() -> FVector2D（设计单位，简单可靠，不用解析 FGeometry）
-auto mbp_card_desired_size(UObject* widget, float& w, float& h) -> bool
+// UWidget::GetDesiredSize() -> FVector2D（设计单位，简单可靠，不用解析 FGeometry）；这里只用宽度。
+auto mbp_card_desired_width(UObject* widget, float& w) -> bool
 {
     if (!widget) return false;
     UFunction* fn = find_ufunction(STR("/Script/UMG.Widget:GetDesiredSize"));
@@ -457,7 +319,6 @@ auto mbp_card_desired_size(UObject* widget, float& w, float& h) -> bool
     if (!v) return false;
 
     w = v[0];
-    h = v[1];
     return true;
 }
 
@@ -484,21 +345,23 @@ auto mbp_card_apply_position(UObject* card, UObject* button) -> bool
     UObject* icon = get_object_prop(nested, STR("ITM_CharacterIcon"));
     if (!icon) return false;
 
-    float icon_w = 0.0f, icon_h = 0.0f;
-    if (!mbp_card_desired_size(icon, icon_w, icon_h)) return false;
+    float icon_w = 0.0f;
+    if (!mbp_card_desired_width(icon, icon_w)) return false;
     if (icon_w < 8.0f || icon_w > 400.0f) return false; // 还没布局完，下一拍再试
 
     UObject* main_row = find_widget_in_tree(nested, STR("main"));
     const float main_left = main_row ? mbp_card_slot_left(get_object_prop(main_row, STR("Slot"))) : 0.0f;
     const float pad_left = slot_padding_left(get_object_prop(icon, STR("Slot")));
 
-    const float center_x = main_left + pad_left + icon_w * 0.5f + kProfileOriginX + g_card_offset_x;
+    // 合理性检查只针对游戏自身布局算出的基准位置；用户配置的 offset 只平移最终按钮。
+    const float base_center_x = main_left + pad_left + icon_w * 0.5f + kProfileOriginX;
     const float position_y = kProfileOriginY + g_card_offset_y;
-    if (center_x < -4.0f || center_x > 420.0f)
+    if (base_center_x < -4.0f || base_center_x > 420.0f)
     {
-        mbp_card_diag_once("pos: implausible centerX=" + std::to_string(center_x));
+        mbp_card_diag_once("pos: implausible centerX=" + std::to_string(base_center_x));
         return false;
     }
+    const float center_x = base_center_x + g_card_offset_x;
 
     UObject* slot = get_object_prop(button, STR("Slot"));
     if (!slot) return false;
@@ -506,9 +369,7 @@ auto mbp_card_apply_position(UObject* card, UObject* button) -> bool
     const float anchors[4] = { 0.0f, 1.0f, 0.0f, 1.0f };
     const float align[2]   = { 0.5f, 1.0f };
     const float pos[2]     = { center_x, position_y }; // offset_y 正数 = 向下
-    mbp_card_call_floats(slot, STR("/Script/UMG.CanvasPanelSlot:SetAnchors"), STR("InAnchors"), anchors, 4);
-    mbp_card_call_floats(slot, STR("/Script/UMG.CanvasPanelSlot:SetAlignment"), STR("InAlignment"), align, 2);
-    mbp_card_call_floats(slot, STR("/Script/UMG.CanvasPanelSlot:SetPosition"), STR("InPosition"), pos, 2);
+    set_canvas_slot_layout(slot, anchors, align, pos);
 
     // 定位成功才显示（避免先闪在错误位置）
     set_widget_visibility(button, 0);
@@ -592,34 +453,27 @@ auto mbp_card_open_url_for(UObject* card) -> void
 }
 
 // 走游戏自己的资料逻辑：Steam 平台下就是开 Steam 叠加界面里的玩家资料，不用登录网页。
-// 先直接调 FSDUserWidget::OpenProfile（游戏「资料」按钮最终走的就是它），
-// 拿不到再退回卡片 BTN_Gamercard 的点击处理（等价于玩家真按那个按钮）。
+// 直接调用卡片「资料」按钮（BTN_Gamercard）绑定好的点击处理（等价于玩家真按那个按钮）。
+// 注意：/Script/FSD.FSDUserWidget:OpenProfile 在本作当前版本解析不到，已移除该无效兜底。
 auto mbp_card_game_profile(UObject* card) -> bool
 {
     if (!card) return false;
 
-    auto call_fn = [card](const TCHAR* fn_path, const char* tag) -> bool {
-        UFunction* fn = find_ufunction(fn_path);
-        if (!fn) return false;
-        const int32 size = fn->GetParmsSize();
-        std::vector<uint8_t> buf(static_cast<size_t>(size > 0 ? size : 1), 0);
-        card->ProcessEvent(fn, buf.data());
-        mbp_card_diag(std::string("click: ") + tag + " called (parmsSize=" + std::to_string(size) + ")");
-        return true;
-    };
-
-    // 主路径：卡片上「资料」按钮(BTN_Gamercard)的点击处理 —— 实测这条能开游戏内叠加界面
     UClass* card_cls = card->GetClassPrivate();
     if (card_cls)
     {
         StringType path = card_cls->GetPathName();
         path += STR(":");
         path += STR("BndEvt__BTN_Gamercard_K2Node_ComponentBoundEvent_7_OnClicked__DelegateSignature");
-        if (call_fn(path.c_str(), "gamercard handler")) return true;
+        if (UFunction* fn = find_ufunction(path.c_str()))
+        {
+            const int32 size = fn->GetParmsSize();
+            std::vector<uint8_t> buf(static_cast<size_t>(size > 0 ? size : 1), 0);
+            card->ProcessEvent(fn, buf.data());
+            mbp_card_diag("click: gamercard handler called (parmsSize=" + std::to_string(size) + ")");
+            return true;
+        }
     }
-
-    // 兜底：FSDUserWidget::OpenProfile（本作里这个路径其实解析不到，留着以防版本变化）
-    if (call_fn(kOpenProfilePath, "OpenProfile")) return true;
 
     mbp_card_diag("click: game profile function unavailable");
     return false;
@@ -633,9 +487,19 @@ auto mbp_card_handle_click(UObject* button) -> void
 {
     if (!button) return;
 
-    static const std::string our_text = wstr_to_utf8(ui_strings().profile_button);
-    const std::string text = trim_ascii(get_widget_text(button, STR("ButtonText")));
-    if (text != our_text) return;
+    UObject* card = nullptr;
+    bool mapped = false;
+    {
+        std::lock_guard<std::mutex> lock(g_card_mutex);
+        auto it = g_card_by_button.find(button);
+        if (it != g_card_by_button.end() && it->second.button.Get() == button)
+        {
+            mapped = true;
+            card = it->second.card.get();
+        }
+    }
+    // 不是主页卡片按钮（例如上局窗口里的同名按钮）：静默忽略，不再读文字/写诊断。
+    if (!mapped) return;
 
     const auto now = std::chrono::steady_clock::now();
     if (button == g_card_last_clicked
@@ -646,12 +510,6 @@ auto mbp_card_handle_click(UObject* button) -> void
     g_card_last_clicked = button;
     g_card_last_click_time = now;
 
-    UObject* card = nullptr;
-    {
-        std::lock_guard<std::mutex> lock(g_card_mutex);
-        auto it = g_card_by_button.find(button);
-        if (it != g_card_by_button.end()) card = it->second.get();
-    }
     mbp_card_diag(std::string("click: our button, card=") + (card ? "found" : "missing"));
     if (!card) return;
 
@@ -666,16 +524,10 @@ auto mbp_card_handle_click(UObject* button) -> void
     }
 }
 
-// Basic_ButtonCutCorner_C:Click（BP 函数）
-auto on_card_button_click_post(UnrealScriptFunctionCallableContext& ctx, void*) -> void
+// 公共点击分发器回调：只处理登记在 g_card_by_button 里的主页按钮。
+auto on_card_button_click_route(UObject* button) -> void
 {
-    try { mbp_card_handle_click(ctx.Context); } catch (...) {}
-}
-
-// 内部 Button_0 的点击事件（最直接：UIButton 的 OnClicked 一定走这里）
-auto on_card_button_bndevt_click_post(UnrealScriptFunctionCallableContext& ctx, void*) -> void
-{
-    try { mbp_card_handle_click(ctx.Context); } catch (...) {}
+    try { mbp_card_handle_click(button); } catch (...) {}
 }
 
 // ---------- 卡片打理 ----------
@@ -743,7 +595,6 @@ auto mbp_card_find_our_button(UObject* container, UObject* card) -> UObject*
 auto mbp_card_setup(UObject* card) -> void
 {
     if (!card) return;
-    if (is_under_server_list(card)) return;
 
     UClass* card_cls = card->GetClassPrivate();
     if (!card_cls)
@@ -778,7 +629,7 @@ auto mbp_card_setup(UObject* card) -> void
     if (UObject* existing = mbp_card_find_our_button(container, card))
     {
         std::lock_guard<std::mutex> lock(g_card_mutex);
-        g_card_by_button[existing] = CardWeakRef(card);
+        g_card_by_button[existing] = CardButtonLink{ FWeakObjectPtr(existing), CardWeakRef(card) };
         return;
     }
 
@@ -817,11 +668,20 @@ auto mbp_card_setup(UObject* card) -> void
     }
 
     set_widget_visibility(button, bottom_left ? 1 : 0); // bottomleft 先 Collapsed，等几何算好再显示
-    if (where != "canvas" && where != "bottomleft") mbp_card_pad_slot(button);
+    if (where != "canvas" && where != "bottomleft")
+    {
+        set_slot_padding(button, 0.0f, 2.0f, 0.0f, 0.0f);
+        // infobox/ranks 位于 Box 槽位里没有 CanvasPanelSlot.Position，用 RenderTransform 应用同一个偏移。
+        if (g_card_offset_x != 0.0f || g_card_offset_y != 0.0f)
+        {
+            if (!apply_widget_translation(button, g_card_offset_x, g_card_offset_y))
+                mbp_card_diag_once("pos: RenderTransform offset not applied for " + where);
+        }
+    }
 
     {
         std::lock_guard<std::mutex> lock(g_card_mutex);
-        g_card_by_button[button] = CardWeakRef(card);
+        g_card_by_button[button] = CardButtonLink{ FWeakObjectPtr(button), CardWeakRef(card) };
         if (bottom_left) g_card_pending_pos.push_back(PendingPos{ CardWeakRef(card), CardWeakRef(button), 0 });
     }
 
@@ -874,8 +734,7 @@ auto mbp_card_hook_one(UClass* cls, const TCHAR* func_name,
 
 auto mbp_card_install_hooks() -> void
 {
-    // 不再 hook OpenProfile：现在点击是直接调用游戏自己的资料/OpenProfile 逻辑，
-    // 若再挂这个 hook，叠加界面打开的同时还会多弹一个浏览器页。
+    // 点击 hook 已统一到 profile_common 的切角按钮分发器，这里只装卡片/列表 hook。
 
     if (!g_card_hook_card)
     {
@@ -901,28 +760,6 @@ auto mbp_card_install_hooks() -> void
         {
             g_card_warned_path = true;
             mbp_card_diag(std::string("hook: card class not loaded yet -> ") + wstr_to_utf8(kCardClassPath));
-        }
-    }
-
-    if (!g_card_hook_click)
-    {
-        UClass* btn_cls = UObjectGlobals::StaticFindObject<UClass*>(nullptr, nullptr, kButtonClassPath);
-        if (btn_cls)
-        {
-            std::pair<int, int> ids{0, 0};
-            bool any = false;
-            if (mbp_card_hook_one(btn_cls, STR("Click"), on_card_button_click_post, ids)) any = true;
-            if (mbp_card_hook_one(btn_cls,
-                    STR("BndEvt__Button_0_K2Node_ComponentBoundEvent_0_OnButtonClickedEvent__DelegateSignature"),
-                    on_card_button_bndevt_click_post, ids))
-            {
-                any = true;
-            }
-            if (any) g_card_hook_click = true;
-        }
-        else
-        {
-            mbp_card_diag_once(std::string("hook: button class not loaded yet -> ") + wstr_to_utf8(kButtonClassPath));
         }
     }
 
@@ -958,12 +795,43 @@ auto card_panel_init() -> void
     mbp_card_load_config();
     mbp_card_diag(std::string("card class  : ") + wstr_to_utf8(kCardClassPath));
     mbp_card_diag(std::string("list class  : ") + wstr_to_utf8(kListClassPath));
-    mbp_card_diag(std::string("openprofile : ") + wstr_to_utf8(kOpenProfilePath));
+    register_basic_button_click_handler(on_card_button_click_route);
 }
 
 auto card_panel_pump() -> void
 {
-    const bool all_ready = g_card_hook_card && g_card_hook_list_construct && g_card_hook_click;
+    // 清理已销毁卡片/按钮的映射，避免只增不减及地址复用造成误关联。
+    {
+        std::lock_guard<std::mutex> lock(g_card_mutex);
+        for (auto it = g_card_by_button.begin(); it != g_card_by_button.end();)
+        {
+            if (it->second.button.Get() != it->first || !it->second.card.get())
+                it = g_card_by_button.erase(it);
+            else
+                ++it;
+        }
+    }
+
+    const bool click_ready = ensure_basic_button_click_hooks();
+    static bool click_hook_logged = false;
+    if (click_ready && !click_hook_logged)
+    {
+        click_hook_logged = true;
+        mbp_card_diag("hook: basic button click hooks installed");
+    }
+    else if (!click_ready)
+    {
+        static bool click_hook_warned = false;
+        if (!click_hook_warned
+            && UObjectGlobals::StaticFindObject<UClass*>(nullptr, nullptr, kButtonClassPath))
+        {
+            click_hook_warned = true;
+            mbp_card_diag("hook: basic button click hooks unavailable (retrying)");
+        }
+    }
+
+    const bool all_ready = g_card_hook_card && g_card_hook_list_construct
+        && g_card_hook_list_add && click_ready;
     if (!all_ready)
     {
         static auto last_try = std::chrono::steady_clock::now() - std::chrono::seconds(5);

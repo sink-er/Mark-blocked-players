@@ -75,13 +75,14 @@ auto normalize_language(std::string code) -> std::string
     return dash == std::string::npos ? code : code.substr(0, dash);
 }
 
-} // namespace
-
+// 规范化后的语言码，例如 en / zh-hans / pt-br（仅本模块内部使用）
 auto ui_language() -> const std::string&
 {
     static const std::string language = normalize_language(read_game_language());
     return language;
 }
+
+} // namespace
 
 auto ui_strings() -> const UiStrings&
 {
