@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 MBPId contributors
 //
-// Steam 屏蔽名单：实时枚举 + ignored.txt 兜底。
+// Steam 屏蔽名单：实时枚举。
 #include "blocklist.hpp"
 
-#include <fstream>
 #include <limits>
 
 namespace mbpid
@@ -105,66 +104,20 @@ auto load_live_steam_blocklist(std::unordered_set<SteamId64>& ids) -> bool
     return any;
 }
 
-// ignored.txt：每行 `<steamid64>[\t名字]`；# 开头是注释。
-auto load_blocklist_file(std::unordered_set<SteamId64>& ids) -> bool
-{
-    const std::wstring fallback_path = blocklist_fallback_file();
-    std::ifstream in(fallback_path, std::ios::binary);
-    if (!in.is_open())
-    {
-        std::lock_guard<std::mutex> lock(g_blocklist_mutex);
-        if (!g_blocklist_logged)
-        {
-            log(STR("[MBPId] blocklist not found: {}\n"), fallback_path.c_str());
-            g_blocklist_logged = true;
-        }
-        return false;
-    }
-
-    std::string line;
-    while (std::getline(in, line))
-    {
-        if (line.empty() || line[0] == '#') continue;
-
-        const size_t tab = line.find('\t');
-        const std::string id = trim_ascii(tab == std::string::npos ? line : line.substr(0, tab));
-        if (id.size() < 10) continue;
-        SteamId64 value = 0;
-        if (parse_steam_id(id, value)) ids.insert(value);
-    }
-    return true;
-}
-
 auto load_blocklist() -> void
 {
-    static bool live_seen = false;
-
     std::unordered_set<SteamId64> ids;
     ids.reserve(256);
-    const bool live = load_live_steam_blocklist(ids);
-    if (live) live_seen = true;
-
-    // 已经成功读过 Steam 列表后，偶尔一次接口失败（Steam 正忙/退出中）不要回退到旧文件，
-    // 否则刚屏蔽的两个 ID 会短暂消失；保留上一次实时结果即可。
-    if (!live && live_seen) return;
-
-    if (!live)
-    {
-        if (!load_blocklist_file(ids))
-        {
-            std::lock_guard<std::mutex> lock(g_blocklist_mutex);
-            g_blocked_ids.clear();
-            return;
-        }
-    }
+    // 接口尚未就绪时名单保持为空；曾成功读取后，偶发失败（Steam 正忙/退出中）
+    // 保留上一次实时结果，避免刚屏蔽的两个 ID 短暂消失。
+    if (!load_live_steam_blocklist(ids)) return;
 
     std::lock_guard<std::mutex> lock(g_blocklist_mutex);
     const bool changed = ids != g_blocked_ids;
     g_blocked_ids.swap(ids);
     if (changed || !g_blocklist_logged)
     {
-        log(STR("[MBPId] blocklist loaded: {} ids (source={})\n"),
-            g_blocked_ids.size(), live ? STR("steam") : STR("file"));
+        log(STR("[MBPId] blocklist loaded: {} ids (source=steam)\n"), g_blocked_ids.size());
         g_blocklist_logged = true;
     }
 }

@@ -54,7 +54,7 @@ Deep Rock Galactic 的本地 UI 增强 mod（UE4SS C++）：在服务器列表�
 MBPId 是一个 UE4SS C++ mod（编译产物 `MBPId.dll`，部署时改名为 `main.dll`）：
 
 1. 通过反射读取服务器列表行 `ITM_ServerList_Entry_C.Session`，调用游戏自己的 `SessionHandling:FSDGetHostUserID` 获取房主 SteamID64；在 `TXT_Region` 后插入独立的 `MBPId` 红色 `TextBlock`，不修改游戏原文本。
-2. 调用游戏进程内 `steam_api64.dll` 导出的 `ISteamFriends` / `ISteamUser` 接口，实时读取忽略/屏蔽名单与本地 SteamID64；Steam 接口尚不可用时回退读取 `ignored.txt`。
+2. 调用游戏进程内 `steam_api64.dll` 导出的 `ISteamFriends` / `ISteamUser` 接口，实时读取忽略/屏蔽名单与本地 SteamID64；Steam 接口尚未就绪时名单暂时为空，就绪后自动加载。
 3. 「上局玩家信息」通过反射读取 `PlayerState` 的 `UniqueId`、`PlayerNamePrivate`、`SelectedCharacter` / `PawnPrivate`、`SaveGameStateComponent.PlayerProgress.PlayerRank`、`bIsServer`，按任务 `PlayerState` 类的出现与消失识别开局/收口，并用 `FWeakObjectPtr`、显式互斥锁与文件原子替换维护状态和持久化。
 4. 只新增自有 UMG 控件（`TextBlock`、`Border`、`SizeBox`、`HorizontalBox` / `VerticalBox`、`Basic_ButtonCutCorner` 等）；顶栏入口按钮通过调整子控件顺序/内边距插入，并可用 `RenderTransform` 平移。绝不改写游戏原有文本、资产或玩法数据。
 
@@ -101,7 +101,7 @@ RE-UE4SS 使用 CMake `FetchContent` 拉取部分第三方依赖，首次配置�
 |---|---|
 | `src/dllmain.cpp` | 只做装配 + 游戏线程调度：3 秒玩家/服务器扫描，2 秒红名扫描，200ms 卡片/上局状态轮询与 hook 补装（点击由切角按钮 hook 即时分发），60 秒性能日志（含 `card` / `lastMatch` 分项） |
 | `src/common` | 路径推导、UTF-8/UTF-16 字符串转换、日志、UObject 弱引用安全访问、UMG 反射小工具 |
-| `src/blocklist` | Steam 屏蔽/忽略名单：实时枚举 + `ignored.txt` 兜底 + 2 秒节流 + 本地 SteamID64 缓存 |
+| `src/blocklist` | Steam 屏蔽/忽略名单：实时枚举 + 2 秒节流 + 本地 SteamID64 缓存 |
 | `src/ui_strings` | 读取 `GameUserSettings.ini`，提供 17 种语言的服务器标签、按钮、上局窗口标题/房主/等级/职业文案 |
 | `src/players` | 扫描 `PlayerState` → `data/players.txt`，维护玩家名 → SteamID64 反查映射 |
 | `src/names` | 三处名字控件的红名 / 恢复原色 → `data/names.txt` |
@@ -256,16 +256,6 @@ last_match_offset_y=5
 - 调试样式：在 `data\` 下放置空文件 `test_all_names.txt` 会强制把所有找到的名字控件涂红（`names.txt` 状态列为 `TEST_ALL`），删除后下一次扫描恢复原色；仅用于检查红名样式。
 - 持久化写入使用临时文件 + `MoveFileExW(MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)` 原子替换；`last_match_live.txt` 只在名单发生变化时写入。
 
-### 可选：`ignored.txt` 回退
-
-MBPId 优先读取 Steam 实时名单；当 Steam API 尚未初始化或不可用、且本次进程从未成功读取过实时名单时，会回退读取旧版导出文件：
-
-```text
-...\ue4ss\Mods\MBPMarker\data\ignored.txt
-```
-
-格式为每行 `SteamID64<TAB>name<TAB>flags<TAB>exported`，`#` 开头为注释；本 mod 只取第一列的纯数字 SteamID。实时名单一旦成功读取，后续偶发接口失败会保留上一次实时结果，不退回旧文件。
-
 ---
 
 ## 多语言
@@ -323,7 +313,7 @@ Language=...
 | 现象                    | 检查                                                                                |
 | --------------------- | --------------------------------------------------------------------------------- |
 | 没有标签 / 红名             | `UE4SS.log` 是否有 `blocklist loaded ... source=steam`；`rows.txt` 的 `hostIds` 是否大于 0 |
-| `source=file`         | Steam API 未就绪或 `steam_api64.dll` 未加载；确认 Steam 在线并重启游戏 |
+| 日志始终没有 `blocklist loaded` | Steam API 未就绪或 `steam_api64.dll` 未加载；确认 Steam 在线并重启游戏 |
 | 没有 `game-thread hook` | 看日志是否回退到 `GameViewportClientTick` / `ProcessEvent`；若都没有，附日志反馈 |
 | 队友名字不红                | 看 `players.txt` 是否有该玩家 ID；看 `names.txt` 的控件 PlayerState / 反查 ID 列与状态列 |
 | 主页按钮位置不对              | 调 `profile_button.txt` 的 `placement` / `offset_x` / `offset_y`；看 `profile_diag.txt` 的 `config:`、`look:`、`pos:` 行 |

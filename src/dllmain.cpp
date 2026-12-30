@@ -5,7 +5,7 @@
 //
 // 这个文件只做「装配 + 游戏线程调度」，业务逻辑在各自模块里：
 //   common          路径 / 字符串 / UObject 安全访问 / UMG 反射小工具
-//   blocklist       Steam 屏蔽名单（实时枚举 + ignored.txt 兜底）
+//   blocklist       Steam 屏蔽名单（实时枚举）
 //   ui_strings      17 种界面语言文案（读 GameUserSettings.ini）
 //   players         PlayerState 导出 players.txt + 玩家名反查 SteamID64
 //   names           房内被屏蔽玩家红名（三处名字控件）

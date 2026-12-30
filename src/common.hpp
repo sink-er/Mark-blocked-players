@@ -74,8 +74,6 @@ inline auto log(const TCHAR* fmt, Args&&... args) -> void
 // 所有路径都从 UE4SS 的 Mods 目录推导，仓库里不写死任何本机路径。
 // data_file(L"rows.txt") -> <mods>/MBPId/data/rows.txt
 auto data_file(const wchar_t* name) -> std::wstring;
-// SteamAPI 未就绪时的兜底名单：<mods>/MBPMarker/data/ignored.txt
-auto blocklist_fallback_file() -> const std::wstring&;
 // <Game>/FSD/Saved/Config（不含 WindowsNoEditor 这一层）
 auto game_config_directory() -> std::filesystem::path;
 

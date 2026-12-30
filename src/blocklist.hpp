@@ -3,12 +3,11 @@
 //
 // Steam 屏蔽名单（SteamID64 集合）。
 //
-// 优先实时读 Steamworks：游戏进程已经初始化 SteamAPI，steam_api64.dll 也导出
+// 实时读 Steamworks：游戏进程已经初始化 SteamAPI，steam_api64.dll 也导出
 // v017 的 friends 接口，直接枚举 k_EFriendFlagIgnored(0x200) / k_EFriendFlagBlocked(0x1)。
-// SteamAPI 未就绪时回退 <mods>/MBPMarker/data/ignored.txt（旧导出脚本的产物）。
 //
-// 刷新策略：每 2 秒最多一次；一旦成功读过实时列表，之后偶发的接口失败
-// （Steam 正忙/退出中）保留上一次结果，不回退到旧文件——否则刚屏蔽的 ID 会短暂消失。
+// 刷新策略：每 2 秒最多一次；接口暂时不可用（未就绪、正忙或退出中）时保留上一次
+// 成功读到的结果，避免刚屏蔽的 ID 短暂消失；尚未成功读取过时名单为空。
 #pragma once
 
 #include "common.hpp"

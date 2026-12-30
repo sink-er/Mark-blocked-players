@@ -35,12 +35,6 @@ auto data_file(const wchar_t* name) -> std::wstring
     return (dir / name).wstring();
 }
 
-auto blocklist_fallback_file() -> const std::wstring&
-{
-    static const std::wstring path = (mods_directory() / L"MBPMarker" / L"data" / L"ignored.txt").wstring();
-    return path;
-}
-
 auto game_config_directory() -> std::filesystem::path
 {
     std::filesystem::path exe_dir{UE4SSProgram::get_program().get_game_executable_directory()};
