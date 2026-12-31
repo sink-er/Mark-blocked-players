@@ -1,0 +1,19 @@
+# MBPId update check configuration
+#
+# Copy this file to:
+#   <game>/FSD/Binaries/Win64/ue4ss/Mods/MBPId/data/update_config.txt
+#
+# Changes take effect after restarting the game.
+# If the file or the "enabled" key is missing, update checks are enabled.
+#
+# enabled = whether to check GitHub Releases for a newer MBPId version
+#   1 / true / on / yes  = enabled (default)
+#   0 / false / off / no = disabled: no update check, no GitHub request,
+#                           no update prompt and no debug failure prompt
+#
+# Values are case-insensitive. An invalid value falls back to enabled and is
+# logged in UE4SS.log.
+enabled=1
+
+# To disable update checks, uncomment the next line:
+# enabled=0

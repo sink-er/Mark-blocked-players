@@ -32,4 +32,14 @@ struct UiStrings
 // 当前语言的文案（进程内只解析一次）
 auto ui_strings() -> const UiStrings&;
 
+// 更新提示：{latest}/{current} 带前导 v，{url} 为固定发布页地址。
+// 文案由游戏当前语言决定，未知语言回退英文。
+auto update_available_message(const std::wstring& latest,
+                              const std::wstring& current,
+                              const std::wstring& url) -> std::wstring;
+
+// 仅调试开关（data/update_debug.txt）存在时使用：最终失败后的聊天提示。
+// {error} 是简短的技术摘要，例如 "HTTP 403" 或 "WinHTTP 12002"。
+auto update_check_failed_message(const std::wstring& error) -> std::wstring;
+
 } // namespace mbpid

@@ -23,6 +23,7 @@
 # Runtime data and local diagnostics (may contain Steam IDs / player names)
 /data/*.txt
 !/data/profile_button.example.txt
+!/data/update_config.example.txt
 *.log
 
 # Local backups and snapshots

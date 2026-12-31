@@ -1,11 +1,13 @@
 # UI translations
 
-MBPId localizes the server-list tag, the profile button, and the ESC last-match window:
+MBPId localizes the server-list tag, the profile button, the ESC last-match window, the update notice, and the debug failure notice:
 
 - the server-list tag appended after the region: `[Blocked Player]`
 - the profile button in the ESC player list: `Profile`
 - the ESC top-bar entry and popup title: `Previous Match Players`
 - the popup's host tag, level prefix, and four role names
+- the chat update notice: latest version, current version, and release page URL
+- the optional chat failure notice (only with `data/update_debug.txt`): `{error}` technical summary, for example `HTTP 403`
 
 The language is read from the game's own configuration:
 
@@ -59,6 +61,60 @@ languages fall back to English.
 | `tr` | Önceki Takım | Önceki Maç Oyuncuları | Ev Sahibi | `Sv. ` | İzci / Mühendis / Delici / Nişancı |
 | `hu` | Előző csapat | Előző játék játékosai | Házigazda | `Szint ` | Felderítő / Mérnök / Fúró / Lövész |
 | `ro` | Echipa anterioară | Jucătorii meciului anterior | Gazdă | `Niv. ` | Cercetaș / Inginer / Forator / Pușcaș |
+
+### Update notice
+
+The update notice is sent once per successful check through the normal chat
+channel. `{latest}` is the validated GitHub release version (for example
+`v0.4.0`), `{current}` is the compiled mod version (for example `v0.3.0`), and
+`{url}` is the fixed page
+`https://github.com/sink-er/Mark-blocked-players/releases/latest`. Remote
+release notes are never displayed.
+
+| Code | Template |
+|---|---|
+| `en` | MBPId update available: {latest} (current {current}). Download it manually from {url}. |
+| `fr` | Mise à jour de MBPId disponible : {latest} (actuelle {current}). Téléchargez-la manuellement depuis {url}. |
+| `de` | MBPId-Update verfügbar: {latest} (aktuell {current}). Bitte manuell herunterladen: {url}. |
+| `es` | Actualización de MBPId disponible: {latest} (actual {current}). Descárgala manualmente desde {url}. |
+| `es-419` | Actualización de MBPId disponible: {latest} (actual {current}). Descárgala manualmente desde {url}. |
+| `pl` | Dostępna jest aktualizacja MBPId: {latest} (obecna {current}). Pobierz ją ręcznie ze strony {url}. |
+| `pt-br` | Atualização do MBPId disponível: {latest} (atual {current}). Baixe manualmente em {url}. |
+| `ru` | Доступно обновление MBPId: {latest} (текущая {current}). Скачайте вручную: {url}. |
+| `zh-hans` | MBPId 发现新版本 {latest}（当前 {current}），请前往 {url} 手动更新。 |
+| `zh-hant` | MBPId 發現新版本 {latest}（目前 {current}），請前往 {url} 手動更新。 |
+| `uk` | Доступне оновлення MBPId: {latest} (поточна {current}). Завантажте вручну: {url}. |
+| `it` | Aggiornamento MBPId disponibile: {latest} (attuale {current}). Scaricalo manualmente da {url}. |
+| `ja` | MBPId の新しいバージョン {latest} が利用可能です（現在 {current}）。{url} から手動で更新してください。 |
+| `ko` | MBPId 새 버전 {latest}이(가) 사용 가능합니다(현재 {current}). {url}에서 수동으로 업데이트하세요. |
+| `tr` | MBPId güncellemesi mevcut: {latest} (mevcut {current}). {url} adresinden el ile indirin. |
+| `hu` | Elérhető a MBPId frissítése: {latest} (jelenlegi {current}). Töltse le manuálisan innen: {url}. |
+| `ro` | Actualizare MBPId disponibilă: {latest} (actuală {current}). Descărcați-o manual de la {url}. |
+
+### Debug failure notice
+
+Only shown when `data/update_debug.txt` exists, once after the final failed
+attempt. Regular installations keep the chat silent on failure.
+
+| Code | Template |
+|---|---|
+| `en` | MBPId update check failed: {error}. Retry stopped; see UE4SS.log for details. |
+| `fr` | Échec de la vérification de mise à jour de MBPId : {error}. Nouvelle tentative arrêtée ; voir UE4SS.log pour plus de détails. |
+| `de` | MBPId-Updateprüfung fehlgeschlagen: {error}. Keine weiteren Versuche; siehe UE4SS.log für Details. |
+| `es` | Error al comprobar actualizaciones de MBPId: {error}. Se detuvieron los reintentos; consulta UE4SS.log para más detalles. |
+| `es-419` | Error al comprobar actualizaciones de MBPId: {error}. Se detuvieron los reintentos; consulta UE4SS.log para más detalles. |
+| `pl` | Nie udało się sprawdzić aktualizacji MBPId: {error}. Zaprzestano ponawiania; szczegóły w UE4SS.log. |
+| `pt-br` | Falha na verificação de atualização do MBPId: {error}. Novas tentativas interrompidas; veja UE4SS.log para detalhes. |
+| `ru` | Ошибка проверки обновлений MBPId: {error}. Повторы остановлены; подробности — в UE4SS.log. |
+| `zh-hans` | MBPId 更新检查失败：{error}（已停止重试，详情见 UE4SS.log） |
+| `zh-hant` | MBPId 更新檢查失敗：{error}（已停止重試，詳情見 UE4SS.log） |
+| `uk` | Помилка перевірки оновлень MBPId: {error}. Повтори зупинено; подробиці — в UE4SS.log. |
+| `it` | Verifica degli aggiornamenti di MBPId non riuscita: {error}. Nuovi tentativi interrotti; vedi UE4SS.log per i dettagli. |
+| `ja` | MBPId の更新チェックに失敗しました：{error}（再試行を停止しました。詳細は UE4SS.log を確認してください） |
+| `ko` | MBPId 업데이트 확인 실패: {error} (재시도를 중단했습니다. 자세한 내용은 UE4SS.log를 확인하세요) |
+| `tr` | MBPId güncelleme denetimi başarısız: {error}. Yeniden denemeler durduruldu; ayrıntılar için UE4SS.log dosyasına bakın. |
+| `hu` | A MBPId frissítésének ellenőrzése sikertelen: {error}. Az újrapróbálkozások leálltak; részletek: UE4SS.log. |
+| `ro` | Verificarea actualizărilor MBPId a eșuat: {error}. Reîncercările au fost oprite; consultați UE4SS.log pentru detalii. |
 
 ## Adding or correcting a translation
 

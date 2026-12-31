@@ -88,7 +88,7 @@ auto mbp_card_diag_reset() -> void
     g_card_diag_seen.clear();
     std::ofstream out(data_file(L"profile_diag.txt"), std::ios::binary | std::ios::trunc);
     if (!out.is_open()) return;
-    out << "# MBPId v0.2.1 profile button diag\n";
+    out << "# MBPId v" MBPID_VERSION " profile button diag\n";
 }
 
 // 同一类失败只记一条，避免每次 PreConstruct/扫描刷盘

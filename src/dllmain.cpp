@@ -23,6 +23,7 @@
 #include "players.hpp"
 #include "server_list.hpp"
 #include "ui_strings.hpp"
+#include "update_check.hpp"
 
 using namespace mbpid;
 
@@ -96,6 +97,7 @@ static auto run_game_thread_update() -> void
         t1 = clock::now();
         perf_lastmatch += elapsed_ms(t0, t1);
         ++perf_lastmatch_n;
+        try { update_check_pump(); } catch (...) {}
     }
 
     if (std::chrono::duration_cast<std::chrono::milliseconds>(now - perf_last).count() >= 60000)
@@ -176,17 +178,21 @@ public:
     MBPIdMod() : CppUserModBase()
     {
         ModName        = STR("MBPId");
-        ModVersion     = STR("0.2.1");
+        ModVersion     = utf8_to_wstr(MBPID_VERSION);
         ModDescription = STR("Server list tag + blocked name color + profile button + last match players (live Steam blocklist)");
         ModAuthors     = STR("local");
+        try { update_check_init(); } catch (...) {}
         try { card_panel_init(); } catch (...) {}
         try { last_match_init(); } catch (...) {}
-        log(STR("[MBPId] constructed v0.2.1 (game-thread updates)\n"));
+        log(STR("[MBPId] constructed v{} (game-thread updates)\n"), utf8_to_wstr(MBPID_VERSION));
         log(STR("[MBPId] UI language: {} / {}\n"),
             ui_strings().blocked_tag, ui_strings().profile_button);
     }
 
-    ~MBPIdMod() override = default;
+    ~MBPIdMod() override
+    {
+        try { update_check_shutdown(); } catch (...) {}
+    }
 
     // 关键：UE4SS 的 on_update 在它自己的事件循环线程，不是游戏线程。
     // 旧实现从那里直接 FindAllOf / ProcessEvent，会和游戏线程销毁控件竞争，

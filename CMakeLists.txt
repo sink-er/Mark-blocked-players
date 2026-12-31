@@ -21,6 +21,8 @@ if(NOT TARGET UE4SS)
 endif()
 
 # 按功能模块拆分：dllmain 只做装配 + 游戏线程调度，各模块自带 .hpp/.cpp。
+set(MBPID_VERSION "0.3.0")
+
 add_library(${TARGET} SHARED
     src/dllmain.cpp
     src/common.cpp
@@ -32,10 +34,33 @@ add_library(${TARGET} SHARED
     src/card_panel.cpp
     src/profile_common.cpp
     src/last_match.cpp
+    src/update_logic.cpp
+    src/update_file_io.cpp
+    src/update_http.cpp
+    src/update_check.cpp
 )
 
 target_compile_features(${TARGET} PRIVATE cxx_std_23)
+target_compile_definitions(${TARGET} PRIVATE MBPID_VERSION="${MBPID_VERSION}")
+if(MSVC)
+    target_compile_options(${TARGET} PRIVATE /utf-8)
+endif()
 target_link_libraries(${TARGET} PUBLIC UE4SS)
+target_link_libraries(${TARGET} PRIVATE winhttp)
+
+option(MBPID_BUILD_TESTS "Build standalone MBPId update logic tests" ON)
+if(MBPID_BUILD_TESTS)
+    add_executable(MBPIdUpdateLogicTests
+        tests/update_logic_tests.cpp
+        src/update_logic.cpp
+        src/update_file_io.cpp
+    )
+    target_include_directories(MBPIdUpdateLogicTests PRIVATE src)
+    target_compile_features(MBPIdUpdateLogicTests PRIVATE cxx_std_23)
+    if(MSVC)
+        target_compile_options(MBPIdUpdateLogicTests PRIVATE /utf-8)
+    endif()
+endif()
 
 # Optional deployment. Leave empty for a clean source tree; pass
 # -DMBP_DEPLOY_DIR=<...>/ue4ss/Mods/MBPId/dlls to copy main.dll after build.
